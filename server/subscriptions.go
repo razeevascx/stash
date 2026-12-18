@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sync"
+	"time"
+)
+
+type SubscriptionSettings struct {
+	Minutes     int
+	Filter      string
+	SkipMembers bool
+}
+type feedStatus struct {
+	ID, Title, Status string
+	Next              int64
+}
+type feed struct {
+	feedStatus
+	SubscriptionSettings
+	URL, Mode string
+	Options   DownloadOptions
+	Seen      map[string]bool
+}
+
+func entryKey(url string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(url))) }
+
+func subscriptions() []feedStatus {
+	list := []feedStatus{}
+	rows, err := db.Query("SELECT id,json_extract(data,'$.Title'),json_extract(data,'$.Status'),json_extract(data,'$.Next') FROM subscriptions ORDER BY rowid")
+	if err != nil {
+		return list
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s feedStatus
+		if rows.Scan(&s.ID, &s.Title, &s.Status, &s.Next) == nil {
+			list = append(list, s)
+		}
+	}
+	return list
+}
+
+var feedWake = make(chan struct{}, 1)
+var feedMu sync.Mutex
+
+func manageSubscription(w http.ResponseWriter, op, id, mode string, o DownloadOptions, settings SubscriptionSettings) {
+	feedMu.Lock()
+	defer feedMu.Unlock()
+	fail := func(s string) { http.Error(w, s, 409) }
+	if op == "subscribe" {
+		p, ok := lookup(id)
+		if !ok || p.Gallery || id == "" || p.Playlist != id || !p.valid(mode) || !o.valid(p, mode) {
+			fail("Inspect a playlist and choose a supported format.")
+			return
+		}
+		if p.protected {
+			fail("Subscriptions cannot store a video password.")
+			return
+		}
+		if settings.Minutes == 0 {
+			settings.Minutes = 60
+		}
+		if settings.Minutes < 1 || settings.Minutes > 43200 {
+			fail("Choose an interval of 1 to 43200 minutes.")
+			return
+		}
+		if _, err := regexp.Compile(settings.Filter); err != nil || len(settings.Filter) > 512 {
+			fail("Enter a valid title filter (up to 512 characters).")
+			return
+		}
+		var exists int
+		if db.QueryRow("SELECT count(*) FROM subscriptions WHERE json_extract(data,'$.URL')=?", p.parent).Scan(&exists) != nil || exists != 0 {
+			fail("This playlist already has a subscription.")
+			return
+		}
+		f := feed{feedStatus: feedStatus{ID: rand.Text(), Title: p.Title, Status: "Watching for new videos", Next: time.Now().Unix() + int64(settings.Minutes)*60}, SubscriptionSettings: settings, Options: o, URL: p.parent, Mode: mode, Seen: map[string]bool{}}
+		for _, item := range p.Items {
+			if !item.Unavailable {
+				f.Seen[entryKey(item.source)] = true
+			}
+		}
+		data, _ := json.Marshal(f)
+		if _, err := db.Exec("INSERT INTO subscriptions VALUES(?,?)", f.ID, data); err != nil {
+			fail("Could not save subscription.")
+		}
+		return
+	}
+	q := "DELETE FROM subscriptions WHERE id=?"
+	if op == "check-subscription" {
+		q = "UPDATE subscriptions SET data=json_set(data,'$.Next',0,'$.Status','Checking…') WHERE id=?"
+	}
+	res, err := db.Exec(q, id)
+	if err != nil {
+		fail("Could not update subscription.")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		fail("Subscription unavailable.")
+		return
+	}
+	select {
+	case feedWake <- struct{}{}:
+	default:
+	}
+}
+func pollSubscriptions() {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		for _, s := range subscriptions() {
+			if s.Next <= time.Now().Unix() {
+				checkFeed(s.ID)
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-feedWake:
+		}
+	}
+}
+func checkFeed(id string) {
+	var data []byte
+	var f feed
+	if db.QueryRow("SELECT data FROM subscriptions WHERE id=?", id).Scan(&data) != nil || json.Unmarshal(data, &f) != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var info sourceInfo
+	var p Preview
+	f.Status = "Could not refresh playlist"
+	if validURL(ctx, f.URL) {
+		if msg := readSource(ctx, f.URL, "", f.Options.Cookies, &info); msg != "" {
+			f.Status = msg
+		} else if playlistPreview(f.URL, &p, info.Entries) {
+			f.Status = "Up to date"
+		}
+	}
+	var items []playlistItem
+	re, err := regexp.Compile(f.Filter)
+	if err != nil {
+		return
+	}
+	for _, item := range p.Items {
+		if item.Unavailable || f.Seen[entryKey(item.source)] || f.SkipMembers && item.MembersOnly || !re.MatchString(item.Title) {
+			continue
+		}
+		if !validURL(ctx, item.source) {
+			continue
+		}
+		items = append(items, item)
+		if f.Options.Limit > 0 && len(items) >= f.Options.Limit {
+			break
+		}
+	}
+	saveFeed(&f, items)
+}
+func saveFeed(f *feed, items []playlistItem) {
+	mu.Lock()
+	defer mu.Unlock()
+	active := map[string]bool{}
+	for _, j := range jobs {
+		if !standalone(j.Mode) && j.Status != "cancelled" && j.Status != "failed" {
+			active[j.Source] = true
+		}
+	}
+	var batch []*Job
+	now := time.Now()
+	for i, item := range items {
+		if free() < reserve {
+			f.Status = low
+			break
+		}
+		f.Seen[entryKey(item.source)] = true
+		if active[item.source] {
+			continue
+		}
+		active[item.source] = true
+		batch = append(batch, &Job{ID: rand.Text(), Source: item.source, Title: f.Options.title(item.Title), Options: f.Options, Mode: f.Mode, Status: f.Options.initialStatus(), Created: now.Unix(), Submitted: now.UnixNano() + int64(i)})
+	}
+	if len(batch) > 0 {
+		f.Status = fmt.Sprintf("Added %d", len(batch))
+	}
+	f.Next = now.Unix() + int64(f.Minutes)*60
+	data, _ := json.Marshal(f)
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE subscriptions SET data=? WHERE id=?", data, f.ID)
+	if err != nil {
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return
+	}
+	for _, j := range batch {
+		if writeJob(tx, j) != nil {
+			return
+		}
+	}
+	if tx.Commit() == nil && len(batch) > 0 {
+		jobs = append(jobs, batch...)
+		signal()
+	}
+}

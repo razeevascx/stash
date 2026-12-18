@@ -1,0 +1,9 @@
+server/dist/
+server/stash
+.serena/
+.local/
+.env
+
+# Local downloader state and cookie exports
+server/state/
+cookies.txt

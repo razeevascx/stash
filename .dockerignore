@@ -1,0 +1,10 @@
+*
+!web
+!server
+!deploy
+web/node_modules
+web/dist
+server/dist
+server/stash
+server/state
+server/media

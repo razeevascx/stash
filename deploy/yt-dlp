@@ -1,0 +1,56 @@
+#!/usr/local/bin/python3
+"""Run the media tools with only a Unix socket to the validating Go proxy."""
+import ctypes as c
+import errno
+import socket
+import sys
+
+
+def restrict_network():
+    # libseccomp rules survive exec, including FFmpeg subprocesses.
+    sc = c.CDLL("libseccomp.so.2")
+    sc.seccomp_init.restype = c.c_void_p
+    sc.seccomp_syscall_resolve_name.argtypes = [c.c_char_p]
+    ctx = c.c_void_p(sc.seccomp_init(0x7FFF0000))  # SCMP_ACT_ALLOW
+    if not ctx.value:
+        sys.exit(1)
+
+    class Compare(c.Structure):
+        _fields_ = [("arg", c.c_uint), ("op", c.c_int),
+                    ("a", c.c_uint64), ("b", c.c_uint64)]
+
+    for name in (b"socket", b"io_uring_setup"):
+        nr = sc.seccomp_syscall_resolve_name(name)
+        # SCMP_CMP_NE on socket domain. Deny io_uring unconditionally.
+        cond = Compare(0, 1, socket.AF_UNIX, 0)
+        if nr < 0 or sc.seccomp_rule_add_array(
+                ctx, 0x50000 | errno.EPERM, nr, int(name == b"socket"), c.byref(cond)):
+            sys.exit(1)
+    if sc.seccomp_load(ctx):
+        sys.exit(1)
+    sc.seccomp_release(ctx)
+
+
+def local_socket(self, family=-1, type=-1, proto=-1, fileno=None):
+    if family in (socket.AF_INET, socket.AF_INET6) and fileno is None:
+        family, proto = socket.AF_UNIX, 0
+    init(self, family, type, proto, fileno)
+
+
+def connect_proxy(self, address):
+    if address != ("127.0.0.1", 18493):
+        raise PermissionError("Only the media proxy is available")
+    return connect(self, "/tmp/stash.sock")
+
+
+restrict_network()
+init, connect = socket.socket.__init__, socket.socket.connect
+socket.socket.__init__ = local_socket
+socket.socket.connect = connect_proxy
+
+if sys.argv[0].endswith("gallery-dl"):
+    import gallery_dl
+    gallery_dl.main()
+else:
+    import yt_dlp
+    yt_dlp.main()

@@ -1,0 +1,15 @@
+{
+  "name": "stash",
+  "private": true,
+  "scripts": {
+    "setup": "bun run setup:gallery && cd web && bun install --frozen-lockfile",
+    "setup:gallery": "python3 -m venv .local/gallery && .local/gallery/bin/python -m pip install -r deploy/gallery-requirements.txt",
+    "dev": "bun run --parallel dev:web dev:server",
+    "dev:web": "cd web && bun run dev --host 127.0.0.1 --strictPort",
+    "dev:server": "(test -f server/dist/index.html || bun run build:web) && bun run build:server && bun run start",
+    "build:web": "cd web && bun run build",
+    "build:server": "cd server && go build -o stash .",
+    "build": "bun run build:web && bun run build:server",
+    "start": "mkdir -p .local/dev && cd .local/dev && PATH=\"$PWD/../gallery/bin:$PATH\" ../../server/stash"
+  }
+}

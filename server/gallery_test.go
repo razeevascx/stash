@@ -1,0 +1,104 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestGalleryRecords(t *testing.T) {
+	var p Preview
+	input := `[2,{"title":"album"}]
+[3,"file:///local.jpg",{}]
+[3,"https://8.8.8.8/ignore.svg",{}]
+[3,"https://8.8.8.8/cover.JPG?token=fixture",{"title":"Album","filename":"Cover"}]
+[3,"https://8.8.8.8/cover.JPG?token=fixture",{}]
+[3,"https://8.8.8.8/second.webp",{}]
+[6,"https://8.8.8.8/nested.jpg",{}]`
+	readGallery(bufio.NewScanner(strings.NewReader(input)), &p)
+	if len(p.Items) != 2 || p.Title != "Album" || p.Items[0].Format != "JPG" || p.Items[1].Title != "second" {
+		t.Fatal("incorrect gallery")
+	}
+	data, err := json.Marshal(p)
+	must(t, err)
+	if strings.Contains(string(data), "token") || strings.Contains(string(data), "8.8.8.8") {
+		t.Fatal("exposed source")
+	}
+	var many strings.Builder
+	for i := 0; i <= maxGalleryItems; i++ {
+		fmt.Fprintf(&many, "[3,\"https://8.8.8.8/%d.png\",{}]\n", i)
+	}
+	p = Preview{}
+	readGallery(bufio.NewScanner(strings.NewReader(many.String())), &p)
+	if !p.Truncated || len(p.Items) != maxGalleryItems {
+		t.Fatal("preview limit")
+	}
+}
+
+func TestGalleryQueue(t *testing.T) {
+	setup(t)
+	p := Preview{Playlist: "album", Gallery: true, expires: time.Now().Add(time.Minute), Items: []playlistItem{
+		{Title: "A", source: "https://8.8.8.8/first.png"},
+		{Title: "B", source: "https://8.8.8.8/second.png"},
+	}}
+	cache["album"] = p
+	defer delete(cache, "album")
+	submit := func(mode string) int {
+		return request("POST", "/api/playlist", `{"ID":"album","Mode":"`+mode+`","Indices":[1],"Titles":{"1":"My photo"},"Options":{"Paused":true,"Folder":"Images"}}`).Code
+	}
+	if submit("best") != 409 || submit("gallery") != 200 || submit("gallery") != 409 {
+		t.Fatal("wrong gallery admission")
+	}
+	jobs = nil
+	restore()
+	if len(jobs) != 1 || jobs[0].Source != p.Items[1].source || jobs[0].Title != "My photo" || jobs[0].Status != "paused" {
+		t.Fatal("incorrect selected job")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	j := jobs[0]
+	run := func(script string) {
+		must(t, os.WriteFile(filepath.Join(dir, "gallery-dl"), []byte("#!/bin/sh\n"+script+"\n"), 0700))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		running[j.ID] = cancel
+		j.Status = "downloading"
+		download(ctx, j)
+	}
+	run("echo '<html>' > item.png")
+	if j.Status != "failed" || len(library()) != 0 {
+		t.Fatal("published non-image")
+	}
+	run(`case " $* " in *" --proxy http://"*" -f item.png -- https://8.8.8.8/second.png "*) printf '\211PNG\r\n\032\n' > item.png;; *) exit 2;; esac`)
+	if j.Status != "complete" || !strings.HasPrefix(j.File, "Images/My photo [") || len(library()) != 1 {
+		t.Fatal("failed to publish gallery image", j.Status)
+	}
+	if request("GET", "/files/"+library()[0].ID, "").Header().Get("Content-Type") != "image/png" {
+		t.Fatal("wrong image type")
+	}
+}
+
+func TestPinterestPin(t *testing.T) {
+	for link, want := range map[string]bool{
+		"https://uk.pinterest.com/pin/573646071309814436/": true,
+		"https://pin.it/example":                           true,
+		"https://www.pinterest.com/user/board/":            false,
+		"https://fakepinterest.com/pin/123/":               false,
+	} {
+		if pinterestPin(link) != want {
+			t.Errorf("incorrect pin detection for %s", link)
+		}
+	}
+	var p Preview
+	input := `[3,"https://8.8.8.8/item.jpg",{"category":"pinterest","id":"573646071309814436","filename":"hash"}]`
+	readGallery(bufio.NewScanner(strings.NewReader(input)), &p)
+	if len(p.Items) != 1 || p.Items[0].Title != "Pinterest pin 573646071309814436" {
+		t.Fatal("missing pin name")
+	}
+}

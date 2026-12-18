@@ -1,2 +1,98 @@
-# stash
-Self-hosted media downloader for home labs
+# Stash
+
+Stash runs a shared media queue for a household. Paste a public link, wait for inspection, choose a format and select **Download**. Closing the browser leaves jobs running. Everyone with the login can cancel jobs and permanently delete files. **Clear** removes only a history entry.
+
+Video quality and container are separate choices. Original keeps the default output, while MP4 and MKV remux compatible streams. Audio supports original, MP3, M4A, Opus, FLAC and WAV. For individual links, choose **Thumbnail** (JPG or PNG) or **Captions** (SRT or VTT) when available. Select a caption language from the source tracks. Auto marks generated captions. Each download creates a separate Library file.
+
+For images, select **Gallery** in Download type and paste a gallery or webpage URL. Direct image links select Gallery automatically. Stash uses gallery-dl to list up to 200 images and queues each selected file separately. Choose **Images** in the Library filter to view gallery downloads and saved thumbnails. JPG, JPEG, PNG, GIF, WebP and AVIF links are supported. Sites that require special headers, extensionless image URLs or expiring links may fail. Gallery mode uses the original image format and supports cookies, speed limits, folders, filename prefixes and paused starts.
+
+For a playlist, paste its public playlist URL, tick individual videos or choose **Select all**, then pick one format for the selection. **Download** queues each selected video separately in playlist order. Unavailable entries are disabled and active duplicates are skipped. Resolution limits apply independently to each video. A link to a particular video within a playlist still selects only that video.
+
+The Go server embeds the React frontend, streams queue snapshots over SSE and stores job metadata in SQLite. It runs four download jobs by default, counting FFmpeg work toward the same limit. The library includes existing files and supports browser playback, range requests and attachment downloads.
+
+## Advanced options
+
+- **Output** selects a server-managed folder under the media directory and an optional filename prefix. Clip times accept seconds, m:ss and h:mm:ss. Stash downloads the source first and copies encoded frames with FFmpeg, so boundaries can differ slightly from the requested times. Clipping runs separately from chapter splitting and SponsorBlock. Splitting keeps the full file and adds numbered chapter files when the source has chapters. Sponsor removal queries the public SponsorBlock service.
+- **Behavior** lets new jobs start paused. Items limit applies to each playlist batch, text import or subscription check. A subscription watches a playlist for new entries after the initial snapshot. It stores its original settings and seen links in SQLite, checks every 60 minutes by default and supports Go regular expressions for title matching. Members-only filtering relies on availability information supplied by the source. Open **Subscriptions** to search feeds, see the next scheduled check, check now or unsubscribe. **Add playlist** opens the Queue input with Advanced options expanded. Unsubscribing leaves queued jobs intact.
+- **yt-dlp** includes format preferences, a transfer speed limit and optional metadata, chapters, subtitles and artwork where supported. Video passwords are passed through standard input and held in memory for the job. Re-add protected jobs after a server restart. Passwords are excluded from subscriptions and URL imports.
+- **Downloader** defaults to native. For optional local HTTP(S) transfers, install aria2 with the host package manager (on macOS, `brew install aria2`) and ensure `aria2c` is on the server's PATH. The Docker sandbox only permits the Unix socket proxy, so aria2c is unavailable there.
+- **Cookies** accepts a Netscape-format cookies.txt file up to 4 MB through **Advanced options → Tools → Upload Cookies**. Uploading enables the file for the current form. Everyone with Stash access can use or replace the shared session. Supply only the site cookies needed. The server stores the file privately in its state directory. Removing it stops future use. Running downloads can retain a temporary copy until they finish.
+- **Bulk actions** imports individual media URLs from pasted text or a text file, one per line. Review the list before starting. Duplicates and already downloaded links are skipped. Export URLs saves a text file and Copy URLs copies the same queue links. Completed jobs, password-protected jobs, cookie-enabled jobs, fragments and unrecognized query strings are excluded. YouTube watch links retain only the video ID. Review exported links before sharing them.
+
+## Test deployment on Fedora
+
+Use Docker Compose on a Linux host with seccomp, a filesystem supporting hard links, and a private Docker network shared with Caddy. Only Caddy should have access to the app. The backend has no authentication of its own. Compose publishes no host ports.
+
+1. Start with separate test directories. Set the absolute paths and existing Caddy network name in a local `.env` file. Use a fresh directory for the state of each deployment.
+
+   ```dotenv
+   MEDIA_DIR=/srv/stash-test/media
+   STATE_DIR=/srv/stash-test/state
+   CADDY_NETWORK=caddy
+   WORKERS=4
+   RESERVE_MB=1024
+   ```
+
+   ```sh
+   sudo install -d -o 1000 -g 1000 -m 0755 /srv/stash-test/media
+   sudo install -d -o 1000 -g 1000 -m 0700 /srv/stash-test/state
+   ```
+
+   The service runs as UID and GID 1000. Grant write and traversal access to media and keep state private. The database stores original links, which can include signed query strings. The state mount uses a private SELinux label. Configure SELinux to allow the container to write media and Samba to read it before rollout. Compose leaves the media label unchanged to preserve existing share access. Keep space available for SQLite on a separate volume. The reserve is measured in MiB on the media filesystem at admission and dispatch.
+
+2. Prepare the Samba share before exposing the folder. Reserve `.stash` exclusively for private staging. Merge these settings with any existing veto patterns and verify the resulting configuration with `testparm`.
+
+   ```ini
+   read only = yes
+   veto files = /.stash/
+   follow symlinks = no
+   ```
+
+   Use a separate read-only Samba identity. Check that listing or opening `.stash` directly fails. The server creates that directory with mode 0700, excludes hidden paths from HTTP and publishes finished files with unique names by hard link.
+
+3. Configure the existing Caddy container with a password hash generated interactively by `caddy hash-password` in its `STASH_HASH` environment variable. Import [deploy/Caddyfile](deploy/Caddyfile) inside both TLS site blocks. For the parallel test, replace every occurrence of `/downloads` in a copy of that snippet with `/stash-test`. Keep the current MeTube routes and Homepage entries intact. Validate and reload Caddy. The snippet uses the username `household`, challenges the entire prefix, strips the prefix and Authorization header, and streams events.
+
+4. Start the service and check the authenticated test path from both networks.
+
+   ```sh
+   docker compose config --quiet
+   docker compose up -d --build
+   docker compose ps
+   ```
+
+   Confirm unauthenticated requests to the page, assets, API, events and files all return 401. Run the [release checks](Prd.md#release-criteria) with copies of media. Include a reserve test by temporarily setting RESERVE_MB above available space. Verify playback and seeking, file deletion from the share, reconnects, and restarting while jobs are in different states. Check staging after cancellation.
+
+## Operation and recovery
+
+- **Pause all** pauses waiting and downloading jobs. **Resume all** returns paused jobs to the queue. **Cancel all** requires confirmation and stops all unfinished work, including processing, while retaining completed files.
+- **Pause** holds a queued job or stops an active transfer and releases its worker. Paused jobs keep their private partial files across restarts. **Resume** returns the job to the queue in its original position. Sources that lack resume support may restart the transfer. Merging and conversion cannot be paused. **Cancel** discards the saved partial files.
+
+- Restart with `docker compose restart stash`. Queued jobs keep their order. Interrupted downloads become retryable. A published file linked just before a crash is reconciled on startup. An existing file is never overwritten. Scan results include nested regular media files. Hidden paths, symlinks and temporary files are excluded.
+- The container runs yt-dlp and gallery-dl through a Unix socket adapter with a seccomp filter inherited by child processes. The Go proxy checks public IPv4 addresses on each new dial, then connects to the checked IP. Only HTTP and HTTPS on standard ports are supported. Sites requiring login, external network downloaders, special JavaScript runtimes or IPv6-only access may fail. Use a network egress policy to exclude any internal services using globally routable addresses.
+- Update one tool at a time with `docker compose build --build-arg YTDLP_VERSION=VERSION stash` or `--build-arg FFMPEG_VERSION=VERSION`, followed by `docker compose up -d`. Keep the tested pins in the Dockerfile. Repeat media and network checks after upgrades.
+- For a consistent backup, drain the queue, stop Stash and back up both the state directory and completed media. Restore them together with their ownership and permissions before starting the service. With only the media folder, a fresh database still lists files but has no job history.
+
+## Cutover and rollback
+
+Drain MeTube, stop its writer and back up its original state volume. Stop the trial deployment. Point MEDIA_DIR at `/srv/files/downloads` and STATE_DIR at a new private persistent directory. Confirm permissions, SELinux access and the Samba veto rule. Start Stash, check existing media, then switch both Caddy sites to the authenticated `/downloads/` snippet. Update both Homepage entries and monitors, and repeat the unauthenticated and read-only Samba checks.
+
+To roll back, stop Stash first, restore the previous Caddy routes, Homepage entries and monitors, then restart MeTube with its original volume. Retain the Stash database and completed files. MeTube may lack history for newer files.
+
+## Local development
+
+Use Bun, Python 3 with venv and pip, Go with CGO and a C compiler, yt-dlp, FFmpeg and ffprobe. From the repository root, run the following commands.
+
+```sh
+bun run setup
+bun run dev
+```
+
+Setup installs the pinned gallery-dl package into `.local/gallery`. Existing installations can run `bun run setup:gallery` separately. Restart the backend afterwards.
+
+Open http://127.0.0.1:5173/ for frontend hot reload. Vite forwards API, event stream and file requests to Go on port 8080. Restart after Go changes. Local media and state live in `.local/dev`.
+
+- `bun run dev:web` and `bun run dev:server` run the services in separate terminals.
+- `bun run build` embeds the latest frontend in the Go binary. Run `bun run start` to serve that build at http://127.0.0.1:8080/.
+- Build the frontend with `bun run build:web` before standalone Go checks. Run `(cd web && bun run lint)` and `(cd server && go test -race ./... && go vet ./...)`.
+
+Native development uses a loopback proxy on port 18493 and lacks the container's Linux syscall restrictions. Keep it local and use trusted test media.

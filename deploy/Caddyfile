@@ -1,0 +1,15 @@
+# Import inside each existing TLS site block.
+@downloads path /downloads /downloads/*
+handle @downloads {
+    route {
+        basic_auth {
+            household {$STASH_HASH}
+        }
+        redir /downloads /downloads/ 308
+        uri strip_prefix /downloads
+        reverse_proxy stash:8080 {
+            header_up -Authorization
+            flush_interval -1
+        }
+    }
+}

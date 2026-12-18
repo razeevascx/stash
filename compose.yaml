@@ -1,0 +1,22 @@
+services:
+  stash:
+    build: .
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777
+    environment:
+      RESERVE_MB: ${RESERVE_MB:-1024}
+      WORKERS: ${WORKERS:-4}
+    volumes:
+      - ${MEDIA_DIR:-./.local/media}:/data/media
+      - ${STATE_DIR:-./.local/state}:/data/state:Z
+    networks: [proxy]
+networks:
+  proxy:
+    external: true
+    name: ${CADDY_NETWORK:-caddy}
