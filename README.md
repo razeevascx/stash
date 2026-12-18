@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="web/public/favicon.svg" alt="Stash logo" width="112" height="112">
+
 # STASH
 
 *Queue media from any device and keep it in one shared library.*
