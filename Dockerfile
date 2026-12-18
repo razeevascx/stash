@@ -15,7 +15,7 @@ COPY server/ ./
 COPY --from=web /app/server/dist ./dist
 RUN go test ./... && go build -o /stash .
 
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim-bookworm AS runtime
 COPY deploy/gallery-requirements.txt /tmp/gallery-requirements.txt
 ARG YTDLP_VERSION=2026.12.12
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 ca-certificates && rm -rf /var/lib/apt/lists/* \

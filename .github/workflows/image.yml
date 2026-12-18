@@ -1,0 +1,50 @@
+name: Build Stash image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build and test the runtime image
+        run: |
+          docker build --platform linux/amd64 --target runtime \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t stash:local .
+
+      - name: Check runtime tools
+        run: |
+          docker run --rm --entrypoint /bin/sh stash:local -ec '
+            test "$(id -u)" = 1000
+            for tool in stash gallery-dl yt-dlp ffmpeg ffprobe; do
+              command -v "$tool"
+            done
+            ffmpeg -version
+            ffprobe -version
+          '
+
+      - name: Publish to GitHub Container Registry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag stash:local "$image:sha-$GITHUB_SHA"
+          docker push "$image:sha-$GITHUB_SHA"
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            docker tag stash:local "$image:latest"
+            docker push "$image:latest"
+          fi

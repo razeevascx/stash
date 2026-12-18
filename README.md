@@ -1,14 +1,68 @@
-# Stash
+<div align="center">
 
-Stash runs a shared media queue for a household. Paste a public link, wait for inspection, choose a format and select **Download**. Closing the browser leaves jobs running. Everyone with the login can cancel jobs and permanently delete files. **Clear** removes only a history entry.
+# STASH
 
-Video quality and container are separate choices. Original keeps the default output, while MP4 and MKV remux compatible streams. Audio supports original, MP3, M4A, Opus, FLAC and WAV. For individual links, choose **Thumbnail** (JPG or PNG) or **Captions** (SRT or VTT) when available. Select a caption language from the source tracks. Auto marks generated captions. Each download creates a separate Library file.
+*Queue media from any device and keep it in one shared library.*
 
-For images, select **Gallery** in Download type and paste a gallery or webpage URL. Direct image links select Gallery automatically. Stash uses gallery-dl to list up to 200 images and queues each selected file separately. Choose **Images** in the Library filter to view gallery downloads and saved thumbnails. JPG, JPEG, PNG, GIF, WebP and AVIF links are supported. Sites that require special headers, extensionless image URLs or expiring links may fail. Gallery mode uses the original image format and supports cookies, speed limits, folders, filename prefixes and paused starts.
+![Last commit](https://img.shields.io/github/last-commit/razeevascx/stash?style=for-the-badge&logo=git&logoColor=D9E0EE&labelColor=1E202B&color=8ad7eb)
+![License](https://img.shields.io/github/license/razeevascx/stash?style=for-the-badge&logo=git&logoColor=D9E0EE&labelColor=1E202B&color=86dbd7)
 
-For a playlist, paste its public playlist URL, tick individual videos or choose **Select all**, then pick one format for the selection. **Download** queues each selected video separately in playlist order. Unavailable entries are disabled and active duplicates are skipped. Resolution limits apply independently to each video. A link to a particular video within a playlist still selects only that video.
+**Built with**
 
-The Go server embeds the React frontend, streams queue snapshots over SSE and stores job metadata in SQLite. It runs four download jobs by default, counting FFmpeg work toward the same limit. The library includes existing files and supports browser playback, range requests and attachment downloads.
+![Go](https://img.shields.io/badge/Go-1E202B?style=for-the-badge&logo=go&logoColor=00ADD8)
+![React](https://img.shields.io/badge/React-1E202B?style=for-the-badge&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-1E202B?style=for-the-badge&logo=typescript&logoColor=3178C6)
+![Docker](https://img.shields.io/badge/Docker-1E202B?style=for-the-badge&logo=docker&logoColor=6172FF)
+
+</div>
+
+Stash is a self-hosted media downloader for households. Paste a link, choose what to save and close the tab. The server keeps downloading, and everyone with access can play or save completed files from the Library.
+
+**Access is shared.** Stash has no built-in login. Keep it local or use an authenticated reverse proxy. Anyone with access can cancel jobs, use uploaded cookies and permanently delete files.
+
+## Features
+
+- **Downloads** — Save video, audio, thumbnails, captions or images. Rename files before downloading or from the Library.
+- **Playlists and galleries** — Preview entries and select the ones you want to keep.
+- **Queue** — Follow live progress, pause or resume transfers and retry failed jobs in bulk.
+- **Library** — Search, filter and sort files, preview images and stream audio or video in the browser.
+- **Subscriptions** — Watch playlists for new uploads and filter them by title.
+
+## Tech stack
+
+| Layer | Components |
+| --- | --- |
+| Web | React, TypeScript, Vite and Bun |
+| Server | Go, SQLite, server-sent events and HTTP range requests |
+| Media | yt-dlp, gallery-dl, FFmpeg and ffprobe |
+| Deployment | Docker Compose and an authenticated reverse proxy such as Caddy |
+
+## Getting started
+
+Use Bun, Python 3 with venv and pip, Go 1.27.5 or newer with CGO and a C compiler, yt-dlp, FFmpeg and ffprobe. From the repository root, run the following commands.
+
+```sh
+bun run setup
+bun run dev
+```
+
+Setup installs the pinned gallery-dl package into `.local/gallery`. Existing installations can run `bun run setup:gallery` separately. Restart the backend afterwards.
+
+Open http://127.0.0.1:5173/ for frontend hot reload. Vite forwards API, event stream and file requests to Go on port 8080. Restart after Go changes. Local media and state live in `.local/dev`.
+
+- `bun run dev:web` and `bun run dev:server` run the services in separate terminals.
+- `bun run build` embeds the latest frontend in the Go binary. Run `bun run start` to serve that build at http://127.0.0.1:8080/.
+- Build the frontend with `bun run build:web` before standalone Go checks. Run `(cd web && bun run lint)` and `(cd server && go test -race ./... && go vet ./...)`.
+
+Native development uses a loopback proxy on port 18493 and lacks the container's Linux syscall restrictions. Keep it local and use trusted test media.
+
+## Using Stash
+
+1. Open **Queue** and paste a link. For a gallery page, choose **Gallery** as the download type. Direct image links switch automatically. If video inspection fails for a Pinterest pin, Stash tries gallery-dl.
+2. Edit the title and choose an output. For video, choose a quality limit and keep the original container or remux to MP4 or MKV. For audio, choose Original, MP3, M4A, Opus, FLAC or WAV. Thumbnails support JPG and PNG. Captions support SRT and VTT when tracks are available.
+3. For a single image, keep **Original** to preserve the file or export a JPG or PNG still. Quality limits the longest edge to 480, 720, 1080 or 2160 pixels without upscaling. For galleries, select from up to 200 images.
+4. Select **Download**. With **Auto start** off, the button reads **Add paused**. Choose **Resume** when ready. The Auto start controls in Settings and Advanced options share the same preference.
+5. Open **Library** to play, save or share a file. **Clear** removes a queue entry. Deleting a Library file removes it from disk.
 
 ## Advanced options
 
@@ -18,6 +72,26 @@ The Go server embeds the React frontend, streams queue snapshots over SSE and st
 - **Downloader** defaults to native. For optional local HTTP(S) transfers, install aria2 with the host package manager (on macOS, `brew install aria2`) and ensure `aria2c` is on the server's PATH. The Docker sandbox only permits the Unix socket proxy, so aria2c is unavailable there.
 - **Cookies** accepts a Netscape-format cookies.txt file up to 4 MB through **Advanced options → Tools → Upload Cookies**. Uploading enables the file for the current form. Everyone with Stash access can use or replace the shared session. Supply only the site cookies needed. The server stores the file privately in its state directory. Removing it stops future use. Running downloads can retain a temporary copy until they finish.
 - **Bulk actions** imports individual media URLs from pasted text or a text file, one per line. Review the list before starting. Duplicates and already downloaded links are skipped. Export URLs saves a text file and Copy URLs copies the same queue links. Completed jobs, password-protected jobs, cookie-enabled jobs, fragments and unrecognized query strings are excluded. YouTube watch links retain only the video ID. Review exported links before sharing them.
+
+## Docker image
+
+Build the Linux image from the repository root with Docker BuildKit.
+
+```sh
+docker build --target runtime -t stash:local .
+```
+
+The [Dockerfile](Dockerfile) uses four stages. The web stage builds the frontend, the server stage embeds it and runs Go tests, and the FFmpeg stage supplies ffmpeg and ffprobe. The final Python runtime includes the downloaders and runs as UID and GID 1000. The Go and Bun build tools stay in their build stages.
+
+The [image workflow](.github/workflows/image.yml) runs only when triggered manually. In GitHub, open **Actions → Build Stash image → Run workflow** and select a branch. After the tests and runtime checks pass, the workflow publishes a Linux AMD64 image to GitHub Container Registry using the built-in `GITHUB_TOKEN`.
+
+Every run publishes `sha-<full commit SHA>`. Runs from `main` also update `latest`. To use the latest build, sign in to GHCR first if the package is private, then run
+
+```sh
+docker pull ghcr.io/razeevascx/stash:latest
+```
+
+The Compose deployment below builds directly from source.
 
 ## Test deployment on Fedora
 
@@ -78,21 +152,6 @@ Drain MeTube, stop its writer and back up its original state volume. Stop the tr
 
 To roll back, stop Stash first, restore the previous Caddy routes, Homepage entries and monitors, then restart MeTube with its original volume. Retain the Stash database and completed files. MeTube may lack history for newer files.
 
-## Local development
+## License
 
-Use Bun, Python 3 with venv and pip, Go with CGO and a C compiler, yt-dlp, FFmpeg and ffprobe. From the repository root, run the following commands.
-
-```sh
-bun run setup
-bun run dev
-```
-
-Setup installs the pinned gallery-dl package into `.local/gallery`. Existing installations can run `bun run setup:gallery` separately. Restart the backend afterwards.
-
-Open http://127.0.0.1:5173/ for frontend hot reload. Vite forwards API, event stream and file requests to Go on port 8080. Restart after Go changes. Local media and state live in `.local/dev`.
-
-- `bun run dev:web` and `bun run dev:server` run the services in separate terminals.
-- `bun run build` embeds the latest frontend in the Go binary. Run `bun run start` to serve that build at http://127.0.0.1:8080/.
-- Build the frontend with `bun run build:web` before standalone Go checks. Run `(cd web && bun run lint)` and `(cd server && go test -race ./... && go vet ./...)`.
-
-Native development uses a loopback proxy on port 18493 and lacks the container's Linux syscall restrictions. Keep it local and use trusted test media.
+Stash is licensed under the [Apache License 2.0](LICENSE).
