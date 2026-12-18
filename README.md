@@ -58,6 +58,12 @@ Open http://127.0.0.1:5173/ for frontend hot reload. Vite forwards API, event st
 
 Native development uses a loopback proxy on port 18493 and lacks the container's Linux syscall restrictions. Keep it local and use trusted test media.
 
+## Install Stash as an app
+
+Open the built app over HTTPS or on localhost. In a supported desktop or Android browser, choose **Install Stash** from the browser menu. On iPhone or iPad, use **Share → Add to Home Screen** in Safari. The installed app opens in its own window.
+
+The service worker runs in production builds, including `bun run build && bun run start`. It shows a retry page when the server is unreachable. It does not store media or queue data for offline access. Use the trailing slash when deploying under a path such as `/downloads/`.
+
 ## Using Stash
 
 1. Open **Queue** and paste a link. For a gallery page, choose **Gallery** as the download type. Direct image links switch automatically. If video inspection fails for a Pinterest pin, Stash tries gallery-dl.

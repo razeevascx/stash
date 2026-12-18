@@ -467,6 +467,9 @@ export default function App() {
     ? "Switch to dark mode"
     : "Switch to light mode";
   useLayoutEffect(() => {
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", preferences.light ? "#f8f7f5" : "#101011");
     document.documentElement.dataset.theme = preferences.light
       ? "light"
       : "dark";
