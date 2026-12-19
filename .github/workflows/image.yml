@@ -39,6 +39,12 @@ jobs:
             ffprobe -version
           '
 
+      - name: Verify sandboxed aria2c transfer offline
+        run: |
+          docker run --rm -i --network none --read-only --tmpfs /tmp:mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --entrypoint python3 stash:local - < deploy/test-aria.py
+
       - name: Publish to GitHub Container Registry
         shell: bash
         env:

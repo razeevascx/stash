@@ -46,6 +46,6 @@ func TestAriaAuto(t *testing.T) {
 	}
 	t.Setenv("STASH_UNIX_PROXY", "1")
 	if uses("", "best") || (DownloadOptions{Downloader: "aria2c"}).outputError("best", 0) == nil {
-		t.Fatal("aria2c cannot use Unix proxy")
+		t.Fatal("unadapted aria2c was enabled in Unix-only mode")
 	}
 }

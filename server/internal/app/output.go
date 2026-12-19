@@ -13,11 +13,17 @@ import (
 )
 
 func ariaAvailable() bool {
-	if os.Getenv("STASH_UNIX_PROXY") == "1" {
+	path, err := exec.LookPath("aria2c")
+	if err != nil || os.Getenv("STASH_UNIX_PROXY") != "1" {
+		return err == nil
+	}
+	// Only the packaged launcher can route aria2c through the Unix proxy.
+	if path != "/usr/local/bin/aria2c" {
 		return false
 	}
-	_, e := exec.LookPath("aria2c")
-	return e == nil
+	_, binaryErr := exec.LookPath("/usr/bin/aria2c")
+	lib, libErr := os.Stat("/opt/stash/aria-proxy.so")
+	return binaryErr == nil && libErr == nil && lib.Mode().IsRegular()
 }
 func seconds(s string) (int, error) {
 	if s == "" {

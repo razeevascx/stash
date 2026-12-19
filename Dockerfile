@@ -15,6 +15,9 @@ COPY server/ ./
 COPY --from=web /app/server/dist ./dist
 RUN go test ./... && go build -o /stash .
 
+COPY deploy/aria-proxy.c ./
+RUN cc -O2 -Wall -Wextra -Werror -fPIC -shared -o /aria-proxy.so aria-proxy.c
+
 FROM python:3.13-slim-bookworm AS runtime
 COPY deploy/gallery-requirements.txt /tmp/gallery-requirements.txt
 ARG YTDLP_VERSION=2026.12.12
@@ -22,6 +25,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends aria2 libseccom
  && pip install --no-cache-dir -r /tmp/gallery-requirements.txt "yt-dlp==${YTDLP_VERSION}"
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
 COPY --from=server /stash /usr/local/bin/
+COPY --from=server /aria-proxy.so /opt/stash/aria-proxy.so
+COPY --chmod=755 deploy/aria2c /usr/local/bin/aria2c
 COPY --chmod=755 deploy/yt-dlp /opt/stash/media-tool
 WORKDIR /data
 ENV LISTEN=:8080 STASH_UNIX_PROXY=1 HOME=/tmp PYTHONDONTWRITEBYTECODE=1
