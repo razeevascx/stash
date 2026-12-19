@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func setup(t *testing.T) {
+func setup(t testing.TB) {
 	t.Helper()
 	t.Chdir(t.TempDir())
 	must(t, os.MkdirAll(stage, 0700))
@@ -26,7 +26,7 @@ func setup(t *testing.T) {
 	reserve = 0
 	workers = 4
 }
-func must(t *testing.T, e error) {
+func must(t testing.TB, e error) {
 	t.Helper()
 	if e != nil {
 		t.Fatal(e)

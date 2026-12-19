@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,10 @@ type telegramRoundTrip func(*http.Request) (*http.Response, error)
 func (f telegramRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestTelegramPrivateDelivery(t *testing.T) {
+	t.Run("library", func(t *testing.T) { testDelivery(t, false) })
+	t.Run("temporary", func(t *testing.T) { testDelivery(t, true) })
+}
+func testDelivery(t *testing.T, temporary bool) {
 	setup(t)
 	must(t, os.Mkdir("state", 0700))
 	bin := t.TempDir()
@@ -81,6 +86,18 @@ esac
 	if info.Mode().Perm() != 0600 {
 		t.Error("insecure settings permissions")
 	}
+	if temporary {
+		w := request("POST", "/api/telegram", `{"action":"storage","temporary":true}`)
+		var status struct{ Temporary bool }
+		must(t, json.Unmarshal(w.Body.Bytes(), &status))
+		data, err := os.ReadFile(telegramPath)
+		must(t, err)
+		var saved botConfig
+		must(t, json.Unmarshal(data, &saved))
+		if !status.Temporary || !saved.Temporary {
+			t.Fatal("storage choice not persisted")
+		}
+	}
 	u.ID = 2
 	u.Message.ID = 9
 	u.Message.Text = "https://8.8.8.8/video"
@@ -95,6 +112,11 @@ esac
 	bot.receive(u)
 	if len(jobs) != 1 || jobs[0].Mode != "best" {
 		t.Fatal("expected one video job")
+	}
+	if temporary {
+		if request("POST", "/api/telegram", `{"action":"storage","temporary":false}`).Code != 200 {
+			t.Fatal("could not restore library mode")
+		}
 	}
 	done := make(chan struct{})
 	startPending(func(ctx context.Context, j *Job) { download(ctx, j); close(done) })
@@ -111,15 +133,120 @@ esac
 	case <-time.After(time.Second):
 		t.Fatal("no upload")
 	}
+	files := library()
+	remaining, err := os.ReadDir(stage)
+	must(t, err)
+	if len(remaining) != 0 || len(jobs) != 0 {
+		t.Fatal("unfinished Telegram download")
+	}
+	if temporary {
+		if len(files) != 0 || existingMedia(u.Message.Text, "best") {
+			t.Fatal("temporary download retained")
+		}
+	} else if len(files) != 1 || filepath.Dir(files[0].Name) != "Telegram" {
+		t.Fatal("missing Telegram folder download")
+	}
 	must(t, os.WriteFile("media/large", nil, 0600))
 	must(t, os.Truncate("media/large", telegramLimit+1))
-	if !strings.Contains(sendDocument(ctx, bot.config, u.Message.ID, "large"), "50 MB") {
+	if !strings.Contains(sendDocument(ctx, bot.config, u.Message.ID, "large", ""), "50 MB") {
 		t.Error("missing size warning")
+	}
+	if msg := sendDocument(ctx, bot.config, u.Message.ID, "large", "media/large"); !strings.Contains(msg, "50 MB") || strings.Contains(msg, "library") {
+		t.Error("incorrect temporary size warning")
 	}
 	if request("POST", "/api/telegram", `{"action":"disconnect"}`).Code != 200 || ctx.Err() == nil {
 		t.Error("disconnect failed")
 	}
 	if _, err := os.Stat(telegramPath); !os.IsNotExist(err) {
 		t.Error("credentials left behind")
+	}
+}
+
+func TestTelegramMixedBatch(t *testing.T) {
+	setup(t)
+	const playlist = "https://8.8.8.8/list"
+	const photo = "https://www.tiktok.com/@artist/photo/123"
+	const song = "https://8.8.8.8/song"
+	links := telegramLinks(playlist + "\n" + photo + "\n" + song)
+	if len(links) != 3 || telegramLinks("invalid "+song) != nil {
+		t.Fatal("link parsing")
+	}
+	calls := 0
+	inspect := func(_ context.Context, link string) (Preview, string) {
+		switch link {
+		case playlist:
+			return Preview{Playlist: "list", Video: true, Items: []playlistItem{{source: "https://8.8.8.8/video"}, {source: photo}}}, ""
+		case photo:
+			calls++
+			return Preview{Gallery: true, Items: []playlistItem{{source: "https://8.8.8.8/a.jpg"}, {source: "https://8.8.8.8/b.jpg"}, {source: "https://8.8.8.8/track", Audio: true}}}, ""
+		case song:
+			return Preview{Audio: true}, ""
+		default:
+			t.Fatal("unexpected inspection")
+			return Preview{}, ""
+		}
+	}
+	entries, msg := telegramEntries(t.Context(), links, inspect)
+	if msg != "" || calls != 1 || len(entries) != 5 {
+		t.Fatalf("got %d entries, %d inspections, %q", len(entries), calls, msg)
+	}
+	if queueTelegram(t.Context(), entries, telegramReply{Temporary: true, Message: 7}) != queued || len(jobs) != 5 {
+		t.Fatal("queue failed")
+	}
+	for i, want := range []string{"best", "gallery", "gallery", "audio", "audio"} {
+		j := jobs[i]
+		if j.Mode != want || !j.Telegram.Temporary || j.Telegram.Message != 7 {
+			t.Fatalf("wrong job %d", i)
+		}
+	}
+}
+
+func TestTelegramPhotoBatchLimit(t *testing.T) {
+	const photo = "https://www.tiktok.com/@artist/photo/123"
+	for _, n := range []int{48, 49, 50, 51} {
+		items := make([]playlistItem, n)
+		for i := range items {
+			items[i].source = "https://8.8.8.8/video/" + strconv.Itoa(i)
+		}
+		items = append(items, playlistItem{source: photo})
+		entries, notice := telegramEntries(t.Context(), []string{"https://8.8.8.8/list"}, func(_ context.Context, link string) (Preview, string) {
+			if link == photo {
+				return Preview{Gallery: true, Items: []playlistItem{{source: "https://8.8.8.8/a.jpg"}, {source: "https://8.8.8.8/music", Audio: true}}}, ""
+			}
+			return Preview{Playlist: "list", Video: true, Items: items}, ""
+		})
+		want := 50
+		if n == 49 {
+			want = 49
+		}
+		if len(entries) != want || (notice != "") != (n > 48) {
+			t.Fatalf("%d videos: got %d entries, %q", n, len(entries), notice)
+		}
+	}
+}
+
+func TestTelegramBatchRollback(t *testing.T) {
+	setup(t)
+	_, err := db.Exec(`CREATE TRIGGER fail_second BEFORE INSERT ON jobs WHEN (SELECT COUNT(*) FROM jobs)=1 BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	must(t, err)
+	first := telegramEntry{"https://example.com/first", "First", "best"}
+	second := telegramEntry{"https://example.com/second", "Second", "audio"}
+	entries := []telegramEntry{first, first, second}
+	reply := telegramReply{Loading: 987}
+	if queueTelegram(t.Context(), entries, reply) == queued {
+		t.Fatal("accepted failed batch")
+	}
+	var count int
+	must(t, db.QueryRow("SELECT count(*) FROM jobs").Scan(&count))
+	if count != 0 || len(jobs) != 0 || pending[reply.Loading] != 0 {
+		t.Fatal("partial batch survived rollback")
+	}
+	_, err = db.Exec("DROP TRIGGER fail_second")
+	must(t, err)
+	if queueTelegram(t.Context(), entries, reply) != queued || len(jobs) != 2 || pending[reply.Loading] != 2 {
+		t.Fatal("duplicate counted as a job")
+	}
+	if pendingDone(reply.Loading) || !pendingDone(reply.Loading) {
+		t.Fatal("incorrect loading message lifetime")
 	}
 }

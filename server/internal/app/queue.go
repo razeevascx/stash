@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 )
 
 const media = "media"
@@ -149,5 +151,46 @@ func controlJobs(op, id string, all bool) error {
 	if op == "resume" {
 		signal()
 	}
+	return nil
+}
+
+// Caller holds mu.
+func (j *Job) active() bool {
+	return j.Status == "queued" || j.Status == "paused" || running[j.ID] != nil
+}
+
+// Batch callers hold mu and add each accepted source to the returned set.
+// An empty mode matches every format, as required by Telegram.
+func activeSources(mode string) map[string]bool {
+	active := make(map[string]bool, len(jobs))
+	for _, j := range jobs {
+		if mode != "" && !sameDownload(j.Mode, mode) {
+			continue
+		}
+		if j.active() {
+			active[j.Source] = true
+		}
+	}
+	return active
+}
+
+func sameDownload(a, b string) bool {
+	return a == b || (!standalone(a) && !standalone(b))
+}
+
+func newJob(now time.Time, index int, source, title, mode string, o DownloadOptions) *Job {
+	return &Job{
+		ID: rand.Text(), Created: now.Unix(), Submitted: now.UnixNano() + int64(index),
+		Source: source, Title: o.title(title), Mode: mode, Options: o, Status: o.initialStatus(),
+	}
+}
+
+// Publish to the scheduler only after the entire batch is durable. Caller holds mu.
+func enqueueBatch(batch []*Job) error {
+	if err := persistBatch(batch); err != nil {
+		return err
+	}
+	jobs = append(jobs, batch...)
+	signal()
 	return nil
 }

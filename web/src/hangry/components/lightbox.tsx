@@ -43,6 +43,53 @@ export const Lightbox = memo(function Lightbox({
   ...props
 }: LightboxProps) {
   const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        {...props}
+        type="button"
+        aria-haspopup="dialog"
+        aria-label={`${triggerLabel} ${alt}`}
+        onClick={() => setOpen(true)}
+        className={cn(
+          !trigger &&
+            "mx-auto flex w-fit items-center gap-3 rounded-lg border border-border bg-background py-1.5 pr-4 pl-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+          className,
+        )}
+      >
+        {trigger ?? (
+          <>
+            <img
+              src={src}
+              alt=""
+              loading="lazy"
+              className={thumbnailClassName}
+            />
+            {triggerLabel}
+          </>
+        )}
+      </button>
+
+      {open && (
+        <LightboxDialog
+          src={src}
+          alt={alt}
+          caption={caption}
+          compact={compact}
+          onDismiss={() => setOpen(false)}
+        >
+          {children}
+        </LightboxDialog>
+      )}
+    </>
+  );
+});
+
+function LightboxDialog({
+  src, alt, caption, compact, children, onDismiss,
+}: Pick<LightboxProps, "src" | "alt" | "caption" | "compact" | "children"> & {
+  onDismiss: () => void;
+}) {
   const [zoomWidth, setZoomWidth] = useState(0);
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -51,11 +98,14 @@ export const Lightbox = memo(function Lightbox({
   }
   useLayoutEffect(() => {
     const pane = viewport.current;
-    if (!pane || !open) return;
+    if (!pane) return;
     pane.scrollLeft = (pane.scrollWidth - pane.clientWidth) / 2;
     pane.scrollTop = (pane.scrollHeight - pane.clientHeight) / 2;
-  }, [open, zoomWidth]);
+  }, [zoomWidth]);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    dialogRef.current?.showModal();
+  }, []);
   const reducedMotion = useReducedMotion();
   const captionId = useId();
 
@@ -90,92 +140,53 @@ export const Lightbox = memo(function Lightbox({
   }, []);
 
   return (
-    <>
+    <dialog
+      ref={dialogRef}
+      aria-label={caption ?? alt}
+      aria-describedby={caption ? captionId : undefined}
+      {...({ closedby: "any" } as { closedby: "any" })}
+      onClose={onDismiss}
+      className={cn("lightbox", compact && "lightbox-compact")}
+    >
       <button
-        {...props}
         type="button"
-        aria-haspopup="dialog"
-        aria-label={`${triggerLabel} ${alt}`}
-        onClick={() => {
-          setZoomWidth(0);
-          dialogRef.current?.showModal();
-          setOpen(true);
-        }}
-        className={cn(
-          !trigger &&
-            "mx-auto flex w-fit items-center gap-3 rounded-lg border border-border bg-background py-1.5 pr-4 pl-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-          className,
-        )}
+        aria-label={children ? "Close player" : "Close image"}
+        onClick={() => dialogRef.current?.close()}
+        className="lightbox-close"
       >
-        {trigger ?? (
-          <>
-            <img
-              src={src}
-              alt=""
-              loading="lazy"
-              className={thumbnailClassName}
-            />
-            {triggerLabel}
-          </>
-        )}
+        <X aria-hidden="true" className="size-5" />
       </button>
-
-      <dialog
-        ref={dialogRef}
-        aria-label={caption ?? alt}
-        aria-describedby={caption ? captionId : undefined}
-        {...({ closedby: "any" } as { closedby: "any" })}
-        onClose={() => setOpen(false)}
-        className={cn("lightbox", compact && "lightbox-compact")}
+      <motion.div
+        initial={reducedMotion ? false : { opacity: 0, y: 12, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: reducedMotion ? 0 : 0.22, ease: "easeOut" }}
+        className="lightbox-body"
       >
-        <button
-          type="button"
-          aria-label={children ? "Close player" : "Close image"}
-          onClick={() => dialogRef.current?.close()}
-          className="lightbox-close"
-        >
-          <X aria-hidden="true" className="size-5" />
-        </button>
-        <motion.div
-          initial={reducedMotion ? false : { opacity: 0, y: 12, scale: 0.98 }}
-          animate={
-            open || reducedMotion
-              ? { opacity: 1, y: 0, scale: 1 }
-              : { opacity: 0, y: 12, scale: 0.98 }
-          }
-          transition={{ duration: reducedMotion ? 0 : 0.22, ease: "easeOut" }}
-          className="lightbox-body"
-        >
-          {children ? (
-            open ? (
-              children
-            ) : null
-          ) : (
-            <div ref={viewport} className="lightbox-viewport">
-              <button
-                type="button"
-                aria-label={zoomWidth ? "Reset image zoom" : "Zoom image"}
-                title="Double-click to zoom or reset"
-                onDoubleClick={toggleZoom}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  toggleZoom();
-                }}
-                data-zoomed={!!zoomWidth}
-                style={zoomWidth ? { width: zoomWidth } : undefined}
-              >
-                <img ref={image} src={src} alt={alt} />
-              </button>
-            </div>
-          )}
-          {caption ? (
-            <p id={captionId} className="lightbox-caption">
-              {caption}
-            </p>
-          ) : null}
-        </motion.div>
-      </dialog>
-    </>
+        {children ?? (
+          <div ref={viewport} className="lightbox-viewport">
+            <button
+              type="button"
+              aria-label={zoomWidth ? "Reset image zoom" : "Zoom image"}
+              title="Double-click to zoom or reset"
+              onDoubleClick={toggleZoom}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                toggleZoom();
+              }}
+              data-zoomed={!!zoomWidth}
+              style={zoomWidth ? { width: zoomWidth } : undefined}
+            >
+              <img ref={image} src={src} alt={alt} />
+            </button>
+          </div>
+        )}
+        {caption ? (
+          <p id={captionId} className="lightbox-caption">
+            {caption}
+          </p>
+        ) : null}
+      </motion.div>
+    </dialog>
   );
-});
+}

@@ -1,10 +1,8 @@
 package app
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -32,20 +30,9 @@ func supported(name string) bool {
 	return strings.Contains(" mp4 mkv webm mov avi flv m4v mpg mpeg ts mp3 m4a opus ogg oga wav aac flac weba 3gp aiff wma wmv jpg jpeg gif avif png webp srt vtt sbv scc dfxp ttml ", " "+strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")+" ")
 }
 
-func library() []File {
-	titles := map[string]string{}
-	covers := map[string]string{}
-	if rows, err := db.Query("SELECT path,title,coalesce(cover,'') FROM titles LEFT JOIN media_info USING(path)"); err == nil {
-		for rows.Next() {
-			var path, title, cover string
-			if rows.Scan(&path, &title, &cover) == nil {
-				titles[path] = title
-				covers[path] = cover
-			}
-		}
-		rows.Close()
-	}
-	out := []File{}
+// Keep listing and individual file requests subject to the same visibility rules.
+// For a single ID, avoid stat calls on unrelated files and stop at the match.
+func walkMedia(id string, visit func(File)) {
 	filepath.WalkDir(media, func(path string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return nil
@@ -60,59 +47,104 @@ func library() []File {
 		if d.IsDir() || !supported(name) || strings.Contains(name, ".part.") || strings.Contains(name, ".temp.") || strings.Contains(name, ".tmp.") {
 			return nil
 		}
-		if f, e := d.Info(); e == nil && f.Mode().IsRegular() {
-			rel, _ := filepath.Rel(media, path)
-			out = append(out, File{fmt.Sprintf("%x", sha256.Sum256([]byte(rel))), rel, titles[rel], covers[rel], f.Size(), f.ModTime().Unix()})
+		rel, err := filepath.Rel(media, path)
+		if err != nil {
+			return nil
+		}
+		key := entryKey(rel)
+		if id != "" && id != key {
+			return nil
+		}
+		if f, err := d.Info(); err == nil && f.Mode().IsRegular() {
+			visit(File{ID: key, Name: rel, Size: f.Size(), Date: f.ModTime().Unix()})
+			if id != "" {
+				return fs.SkipAll
+			}
 		}
 		return nil
 	})
+}
+
+const mediaTitles = "SELECT path,title,coalesce(cover,'') FROM titles LEFT JOIN media_info USING(path)"
+
+func library() []File {
+	type metadata struct{ title, cover string }
+	details := map[string]metadata{}
+	if rows, err := db.Query(mediaTitles); err == nil {
+		for rows.Next() {
+			var path, title, cover string
+			if rows.Scan(&path, &title, &cover) == nil {
+				details[path] = metadata{title, cover}
+			}
+		}
+		rows.Close()
+	}
+	out := []File{}
+	walkMedia("", func(f File) {
+		m := details[f.Name]
+		f.Title, f.Cover = m.title, m.cover
+		out = append(out, f)
+	})
 	return out
 }
+
+func findMedia(id string) (File, bool) {
+	var match File
+	if len(id) == 64 {
+		walkMedia(id, func(f File) { match = f })
+	}
+	return match, match.Name != ""
+}
+
 func files(w http.ResponseWriter, r *http.Request) {
-	for _, f := range library() {
-		if f.ID != r.PathValue("id") {
-			continue
-		}
-		root, e := os.OpenRoot(media)
-		if e != nil {
-			break
-		}
-		defer root.Close()
-		if r.Method == "POST" {
-			mu.Lock()
-			defer mu.Unlock()
-			if root.Remove(f.Name) != nil {
-				http.Error(w, "Could not delete file.", 409)
-			} else {
-				db.Exec("DELETE FROM titles WHERE path=?", f.Name)
-				db.Exec("DELETE FROM media_info WHERE path=?", f.Name)
-				if f.Cover != "" {
-					os.Remove(filepath.Join("state", "cover-"+f.Cover))
-				}
-			}
-			return
-		}
-		file, e := root.Open(f.Name)
-		if e != nil {
-			break
-		}
-		defer file.Close()
-		name := filepath.Base(f.Name)
-		if r.URL.Query().Has("save") {
-			if f.Title != "" {
-				name = f.Title + filepath.Ext(name)
-			}
-			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-		}
-		typ := mime.TypeByExtension(filepath.Ext(name))
-		if typ != "image/jpeg" && typ != "image/png" && typ != "image/webp" && typ != "image/gif" && typ != "image/avif" && !strings.HasPrefix(typ, "video/") && !strings.HasPrefix(typ, "audio/") {
-			typ = "application/octet-stream"
-		}
-		w.Header().Set("Content-Type", typ)
-		http.ServeContent(w, r, name, time.Unix(f.Date, 0), file)
+	f, ok := findMedia(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
 		return
 	}
-	http.NotFound(w, r)
+	if r.Method == "POST" || r.URL.Query().Has("save") {
+		var path string
+		_ = db.QueryRow(mediaTitles+" WHERE path=?", f.Name).Scan(&path, &f.Title, &f.Cover)
+	}
+	root, e := os.OpenRoot(media)
+	if e != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer root.Close()
+	if r.Method == "POST" {
+		mu.Lock()
+		defer mu.Unlock()
+		if root.Remove(f.Name) != nil {
+			http.Error(w, "Could not delete file.", 409)
+		} else {
+			db.Exec("DELETE FROM titles WHERE path=?", f.Name)
+			db.Exec("DELETE FROM media_info WHERE path=?", f.Name)
+			if f.Cover != "" {
+				os.Remove(filepath.Join("state", "cover-"+f.Cover))
+			}
+		}
+		return
+	}
+	file, e := root.Open(f.Name)
+	if e != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer file.Close()
+	name := filepath.Base(f.Name)
+	if r.URL.Query().Has("save") {
+		if f.Title != "" {
+			name = f.Title + filepath.Ext(name)
+		}
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	}
+	typ := mime.TypeByExtension(filepath.Ext(name))
+	if typ != "image/jpeg" && typ != "image/png" && typ != "image/webp" && typ != "image/gif" && typ != "image/avif" && !strings.HasPrefix(typ, "video/") && !strings.HasPrefix(typ, "audio/") {
+		typ = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", typ)
+	http.ServeContent(w, r, name, time.Unix(f.Date, 0), file)
 }
 
 // Keep image bytes out of the recurring queue snapshot.
@@ -156,15 +188,11 @@ func renameTitle(id, title string) error {
 		}
 	}
 	if job == nil {
-		for _, f := range library() {
-			if f.ID == id {
-				path = f.Name
-				break
-			}
-		}
-		if path == "" {
+		f, ok := findMedia(id)
+		if !ok {
 			return errors.New("File unavailable.")
 		}
+		path = f.Name
 		for _, j := range jobs {
 			if j.File == path {
 				job = j

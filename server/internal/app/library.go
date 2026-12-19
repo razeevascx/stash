@@ -32,6 +32,10 @@ func existingMedia(source, mode string) bool {
 // Move only file metadata into the library, atomically dropping the queue row.
 // Also runs during recovery for older databases and interrupted publication.
 func finishJob(j *Job) error {
+	if j.Telegram != nil && j.Telegram.Temporary {
+		_, err := db.Exec("DELETE FROM jobs WHERE id=?", j.ID)
+		return err
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err

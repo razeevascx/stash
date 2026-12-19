@@ -523,6 +523,10 @@ dialog p {
   align-items: center;
   gap: 8px;
 }
+.tile.file {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 320px;
+}
 .tile-head {
   position: relative;
   aspect-ratio: 16/9;
@@ -1068,7 +1072,7 @@ dialog form div {
   .advanced-toggle svg {
     display: none;
   }
-  .options:has(> :nth-child(5)) .dropdown:first-child {
+  .options:has(> :last-child:nth-child(odd)) .dropdown:first-child {
     grid-column: 1 / -1;
   }
   .options .field-label {
@@ -1624,10 +1628,17 @@ body:has(.lightbox[open]) {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.queue-actions {
-  display: flex;
-  justify-content: flex-end;
+.queue-actions[open] {
+  display: grid;
   gap: 8px;
+  width: min(340px, 92%);
+}
+.queue-actions h2 {
+  margin-bottom: 8px;
+}
+.queue-actions small {
+  color: var(--muted);
+  margin-top: 8px;
 }
 .queue-actions .cancel-all {
   background: light-dark(#ffe5e2, #392526);
@@ -1635,23 +1646,6 @@ body:has(.lightbox[open]) {
 }
 .queue-actions .cancel-all:hover {
   background: light-dark(#ffceca, #502e30);
-}
-@media (max-width: 640px) {
-  .queue-actions button {
-    flex: 1;
-    padding: 0 5px;
-    font-size: 13px;
-    white-space: nowrap;
-  }
-}
-.retryable-actions {
-  align-items: center;
-  margin-bottom: 8px;
-  font-size: 14px;
-}
-.retryable-actions span {
-  margin-right: 6px;
-  color: light-dark(#ab2824, #ff9a90);
 }
 .edit-title,
 .edit-title:hover {
@@ -1751,13 +1745,7 @@ body:has(.lightbox[open]) {
   cursor: pointer;
   flex-wrap: nowrap;
 }
-.advanced-panel input[type="checkbox"] {
-  height: 17px;
-  width: 17px;
-  accent-color: var(--accent);
-  flex: none;
-}
-.advanced-panel input[type="checkbox"]:focus-visible {
+input[role="switch"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -2006,6 +1994,11 @@ body:has(.lightbox[open]) {
 .pick-item {
   font-size: 13px;
   min-height: 36px;
+}
+.batch-actions .exit-selection {
+  width: 36px;
+  padding: 0;
+  justify-content: center;
 }
 .pick-item[aria-pressed="true"] {
   background: var(--accent);

@@ -144,3 +144,29 @@ esac
 		t.Errorf("expected gallery preview, got %d", w.Code)
 	}
 }
+
+func TestTikTokPhotoSoundtrack(t *testing.T) {
+	setup(t)
+	link := "https://www.tiktok.com/@creator/photo/123?share=1"
+	if !tiktokPhoto(link) || tiktokPhoto("https://www.tiktok.com/@creator/video/123") || tiktokPhoto("https://nottiktok.com/@creator/photo/123") {
+		t.Fatal("incorrect photo routing")
+	}
+	p := Preview{parent: link, Gallery: true, Playlist: "photo", expires: time.Now().Add(time.Minute)}
+	input := `[3,"https://8.8.8.8/photo.jpeg",{"category":"tiktok","type":"image","title":"Post"}]
+[3,"https://8.8.8.8/music?token=private",{"category":"tiktok","type":"audio","extension":"mp3"}]`
+	readGallery(bufio.NewScanner(strings.NewReader(input)), &p)
+	if len(p.Items) != 2 || !p.Items[1].Audio || p.Items[1].Format != "MP3" {
+		t.Fatal("missing soundtrack")
+	}
+	cache["photo"] = p
+	defer delete(cache, "photo")
+	w := request("POST", "/api/playlist", `{"ID":"photo","Mode":"gallery","Indices":[0,1],"Options":{"ImageFormat":"png","ImageSize":720,"Folder":"Clips"}}`)
+	if w.Code != 200 || len(jobs) != 2 || jobs[0].Mode != "gallery" || jobs[1].Mode != "audio" || jobs[1].Options.ImageFormat != "" || jobs[1].Options.ImageSize != 0 || jobs[1].Options.Folder != "Clips" {
+		t.Fatal("wrong mixed download options")
+	}
+	jobs = nil
+	entries, notice := telegramEntries(t.Context(), []string{link}, func(context.Context, string) (Preview, string) { return p, "" })
+	if notice != "" || queueTelegram(t.Context(), entries, telegramReply{}) != queued || len(jobs) != 2 || jobs[0].Mode != "gallery" || jobs[1].Mode != "audio" {
+		t.Fatal("wrong bot downloads")
+	}
+}

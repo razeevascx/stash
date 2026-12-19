@@ -100,13 +100,12 @@ func authorizedTool(ctx context.Context, password string, cookies bool, args ...
 	if len(password) > 1024 || strings.ContainsAny(password, "\r\n\x00") {
 		return nil, cleanup, errors.New("Invalid video password.")
 	}
-	if cookies {
-		file, remove, err := cookieCopy()
-		if err != nil {
-			return nil, cleanup, err
-		}
-		cleanup = remove
-		args = append([]string{"--cookies", file}, args...)
+	cookieArgs, cleanup, err := cookieArguments(cookies)
+	if err != nil {
+		return nil, cleanup, err
+	}
+	if len(cookieArgs) > 0 {
+		args = append(cookieArgs, args...)
 	}
 	if password != "" {
 		args = append([]string{"--config-locations", "-"}, args...)
@@ -178,28 +177,4 @@ func publish(j *Job, src string) error {
 		}
 	}
 	return e
-}
-
-func cookieCopy() (string, func(), error) {
-	cleanup := func() {}
-
-	fail := errors.New("Server cookies are unavailable.")
-	if !cookiesConfigured() {
-		return "", cleanup, fail
-	}
-	data, e := os.ReadFile(cookiePath)
-	if e != nil {
-		return "", cleanup, fail
-	}
-	f, e := os.CreateTemp("", "stash-cookies-*")
-	if e != nil {
-		return "", cleanup, fail
-	}
-	cleanup = func() { os.Remove(f.Name()) }
-	_, e = f.Write(data)
-	if f.Close() != nil || e != nil {
-		cleanup()
-		return "", cleanup, fail
-	}
-	return f.Name(), cleanup, nil
 }

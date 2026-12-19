@@ -1,11 +1,10 @@
-import { useState, useRef, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Upload, Trash2 } from "lucide-react";
 import { Select } from "./Select";
 
 import type { defaults } from "./downloadSettings";
 type Props = {
   value: typeof defaults;
-  folders: string[];
   change: (next: typeof defaults) => void;
   password: string;
   setPassword: (next: string) => void;
@@ -28,7 +27,6 @@ const presets: Record<string, string> = {
 };
 export function AdvancedOptions({
   value: v,
-  folders,
   change,
   password,
   setPassword,
@@ -43,19 +41,6 @@ export function AdvancedOptions({
   children,
   bulk,
 }: Props) {
-  const choices = Array.from(
-    new Set([
-      "",
-      "Videos",
-      "Music",
-      "Podcasts",
-      "Courses",
-      "Clips",
-      "Images",
-      ...folders.filter((f) => !f.startsWith("@")),
-    ]),
-  );
-  const [customFolder, setCustomFolder] = useState(!choices.includes(v.Folder));
   const picker = useRef<HTMLInputElement>(null);
   const update = (patch: Partial<typeof defaults>) =>
     change({ ...v, ...patch });
@@ -82,6 +67,7 @@ export function AdvancedOptions({
     <label className="check-option">
       <input
         type="checkbox"
+        role="switch"
         checked={v[key]}
         onChange={(e) => update({ [key]: e.target.checked })}
       />
@@ -93,30 +79,6 @@ export function AdvancedOptions({
       <section>
         <h3>Output</h3>
         <div className="settings-grid">
-          <Select
-            showLabel
-            label="Download folder"
-            value={customFolder ? "/custom" : v.Folder}
-            onChange={(Folder) => {
-              setCustomFolder(Folder === "/custom");
-              update({ Folder: Folder === "/custom" ? "" : Folder });
-            }}
-            options={[...choices, "/custom"]}
-            display={(s) =>
-              s === "/custom" ? "Custom folder" : s || "Default"
-            }
-          />
-          {customFolder && (
-            <label>
-              <span className="field-label">Folder name</span>
-              <input
-                maxLength={100}
-                placeholder="e.g. Concerts"
-                value={v.Folder}
-                onChange={(e) => update({ Folder: e.target.value })}
-              />
-            </label>
-          )}
           {field("Prefix", "Custom name prefix", "Default")}
           {media && (
             <>

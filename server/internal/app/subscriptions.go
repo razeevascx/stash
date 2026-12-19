@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -38,7 +37,14 @@ type feed struct {
 	Seen      map[string]bool
 }
 
-func entryKey(url string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(url))) }
+func loadFeed(id string) (feed, bool) {
+	var f feed
+	var data []byte
+	if db.QueryRow("SELECT data FROM subscriptions WHERE id=?", id).Scan(&data) != nil || json.Unmarshal(data, &f) != nil {
+		return feed{}, false
+	}
+	return f, true
+}
 
 func subscriptions() []feedView {
 	list := []feedView{}
@@ -81,9 +87,8 @@ func manageSubscription(w http.ResponseWriter, op, id, mode, title string, o Dow
 			fail("Enter a valid name and folder.")
 			return
 		}
-		var data []byte
-		var f feed
-		if db.QueryRow("SELECT data FROM subscriptions WHERE id=?", id).Scan(&data) != nil || json.Unmarshal(data, &f) != nil {
+		f, ok := loadFeed(id)
+		if !ok {
 			fail("Subscription unavailable.")
 			return
 		}
@@ -96,7 +101,7 @@ func manageSubscription(w http.ResponseWriter, op, id, mode, title string, o Dow
 		if settings.Disabled {
 			f.Status = "Paused"
 		}
-		data, _ = json.Marshal(f)
+		data, _ := json.Marshal(f)
 		if _, err := db.Exec("UPDATE subscriptions SET data=? WHERE id=?", data, id); err != nil {
 			fail("Could not update subscription.")
 		}
@@ -163,9 +168,8 @@ func pollSubscriptions() {
 	}
 }
 func checkFeed(id string) {
-	var data []byte
-	var f feed
-	if db.QueryRow("SELECT data FROM subscriptions WHERE id=?", id).Scan(&data) != nil || json.Unmarshal(data, &f) != nil {
+	f, ok := loadFeed(id)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -188,11 +192,12 @@ func checkFeed(id string) {
 	if err != nil {
 		return
 	}
+	checked := outbound.CheckedHosts{}
 	for _, item := range p.Items {
 		if item.Unavailable || f.Seen[entryKey(item.source)] || f.SkipMembers && item.MembersOnly || !re.MatchString(item.Title) {
 			continue
 		}
-		if !outbound.ValidURL(ctx, item.source) {
+		if checked.Check(ctx, item.source) != nil {
 			continue
 		}
 		items = append(items, item)
@@ -207,25 +212,20 @@ func saveFeed(f *feed, items []playlistItem) {
 	defer feedMu.Unlock()
 	mu.Lock()
 	defer mu.Unlock()
-	active := map[string]bool{}
-	for _, j := range jobs {
-		if (j.Mode == f.Mode || !standalone(j.Mode) && !standalone(f.Mode)) && j.Status != "cancelled" && j.Status != "failed" {
-			active[j.Source] = true
-		}
-	}
+	active := activeSources(f.Mode)
 	var batch []*Job
 	now := time.Now()
+	if len(items) > 0 && free() < reserve {
+		f.Status = low
+		items = nil
+	}
 	for i, item := range items {
-		if free() < reserve {
-			f.Status = low
-			break
-		}
 		f.Seen[entryKey(item.source)] = true
 		if active[item.source] || existingMedia(item.source, f.Mode) {
 			continue
 		}
 		active[item.source] = true
-		batch = append(batch, &Job{ID: rand.Text(), Source: item.source, Title: f.Options.title(item.Title), Options: f.Options, Mode: f.Mode, Status: f.Options.initialStatus(), Created: now.Unix(), Submitted: now.UnixNano() + int64(i)})
+		batch = append(batch, newJob(now, i, item.source, item.Title, f.Mode, f.Options))
 	}
 	if len(batch) > 0 {
 		f.Status = fmt.Sprintf("Added %d", len(batch))
@@ -244,10 +244,8 @@ func saveFeed(f *feed, items []playlistItem) {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return
 	}
-	for _, j := range batch {
-		if writeJob(tx, j) != nil {
-			return
-		}
+	if writeJobs(tx, batch) != nil {
+		return
 	}
 	if tx.Commit() == nil && len(batch) > 0 {
 		jobs = append(jobs, batch...)

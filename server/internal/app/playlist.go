@@ -24,6 +24,7 @@ type rawEntry struct {
 }
 
 type playlistItem struct {
+	Audio       bool   `json:",omitempty"`
 	Format      string `json:",omitempty"`
 	MembersOnly bool
 	Title       string
@@ -31,6 +32,13 @@ type playlistItem struct {
 	Unavailable bool
 	source      string
 	thumbnail   string
+}
+
+func (item playlistItem) downloadMode(mode string) string {
+	if item.Audio {
+		return "audio"
+	}
+	return mode
 }
 
 func playlistPreview(parent string, p *Preview, entries []rawEntry) bool {
@@ -114,19 +122,11 @@ func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indice
 	// Resolve outside the queue lock. Every proxy connection checks DNS again.
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	checked := map[string]bool{}
+	checked := outbound.CheckedHosts{}
 	for i := range selected {
-		u, ok := outbound.MediaURL(p.Items[i].source)
-		if !ok {
+		if checked.Check(ctx, p.Items[i].source) != nil {
 			fail(outbound.Denied)
 			return
-		}
-		if !checked[u.Hostname()] {
-			if _, err := outbound.Resolve(ctx, u.Hostname()); err != nil {
-				fail("A selected item has an unreachable or non-public address.")
-				return
-			}
-			checked[u.Hostname()] = true
 		}
 	}
 
@@ -136,17 +136,7 @@ func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indice
 		fail(low)
 		return
 	}
-	active := map[string]bool{}
-	for _, j := range jobs {
-		if j.Mode != mode && (standalone(j.Mode) || standalone(mode)) {
-			continue
-		}
-		switch j.Status {
-		case "cancelled", "failed":
-		default:
-			active[j.Source] = true
-		}
-	}
+	active := activeSources(mode)
 	var batch []*Job
 	now := time.Now()
 	duplicates := 0
@@ -157,14 +147,22 @@ func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indice
 		if !selected[i] || active[item.source] {
 			continue
 		}
-		if !confirm && existingMedia(item.source, mode) {
+		itemMode := item.downloadMode(mode)
+		itemOptions := options
+		if item.Audio {
+			itemOptions.ImageFormat = ""
+			itemOptions.ImageSize = 0
+		}
+		if !confirm && existingMedia(item.source, itemMode) {
 			duplicates++
 		}
 		active[item.source] = true
 		if title, ok := titles[i]; ok {
 			item.Title = title
 		}
-		batch = append(batch, &Job{password: password, Protected: p.protected, Options: options, ID: rand.Text(), Title: options.title(item.Title), Mode: mode, Source: item.source, Status: options.initialStatus(), Created: now.Unix(), Submitted: now.UnixNano() + int64(i)})
+		j := newJob(now, i, item.source, item.Title, itemMode, itemOptions)
+		j.password, j.Protected = password, p.protected
+		batch = append(batch, j)
 	}
 	if len(batch) == 0 {
 		fail("These items are already in the queue.")
@@ -174,12 +172,10 @@ func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indice
 		fail("Already downloaded one or more selected items. Download another copy?")
 		return
 	}
-	if err := persistBatch(batch); err != nil {
+	if err := enqueueBatch(batch); err != nil {
 		http.Error(w, "Could not save the playlist. Check storage and retry.", 500)
 		return
 	}
-	jobs = append(jobs, batch...)
-	signal()
 	json.NewEncoder(w).Encode(map[string]int{"Added": len(batch), "Skipped": len(indices) - len(batch)})
 }
 
@@ -196,7 +192,7 @@ func itemPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	item := p.Items[i]
 	link := item.thumbnail
-	if link == "" && p.Gallery {
+	if link == "" && p.Gallery && !item.Audio {
 		link = item.source
 	}
 	if link == "" {

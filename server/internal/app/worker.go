@@ -214,7 +214,7 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery 
 	}
 	var info sourceInfo
 	var videoError string
-	useGallery := gallery || galleryExtension(s) != "" || pinterestBoard(s)
+	useGallery := gallery || galleryExtension(s) != "" || pinterestBoard(s) || tiktokPhoto(s)
 	if !useGallery {
 		videoError = readSource(ctx, s, password, cookies, &info)
 		if videoError != "" && (ctx.Err() != nil || password != "") {
@@ -457,6 +457,7 @@ func standalone(mode string) bool {
 }
 func download(ctx context.Context, j *Job) {
 	dir, _ := filepath.Abs(filepath.Join(stage, j.ID))
+	temporary := j.Telegram != nil && j.Telegram.Temporary
 	message := "Download failed. Check storage and retry."
 	defer func() {
 		mu.Lock()
@@ -486,7 +487,9 @@ func download(ctx context.Context, j *Job) {
 			save(j)
 		}
 		if j.Status != "paused" {
-			notifyTelegram(j)
+			if j.Status != "complete" || !temporary {
+				notifyTelegram(j)
+			}
 			os.RemoveAll(dir)
 		}
 		running[j.ID]()
@@ -637,8 +640,8 @@ func download(ctx context.Context, j *Job) {
 		return
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	if ctx.Err() != nil {
+		mu.Unlock()
 		return
 	}
 	title := clean(j.Title)
@@ -648,6 +651,22 @@ func download(ctx context.Context, j *Job) {
 	j.File = filepath.Join(j.Options.Folder, title+" ["+j.ID[:12]+"]"+ext)
 	j.Status = "processing"
 	save(j)
+	if temporary {
+		// Keep the private staging file alive until delivery finishes, without holding the queue lock.
+		reply, name, title := *j.Telegram, j.File, j.Title
+		mu.Unlock()
+		deliverTelegram(ctx, reply, "complete", name, title, src)
+		if ctx.Err() != nil {
+			return
+		}
+		if os.RemoveAll(dir) != nil {
+			message = "Could not remove temporary files."
+			return
+		}
+		message = ""
+		return
+	}
+	defer mu.Unlock()
 	if publish(j, src) == nil {
 		message = ""
 	}

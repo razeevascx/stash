@@ -61,5 +61,11 @@ func Run(static fs.FS) {
 	if addr == "" {
 		addr = "127.0.0.1:8080"
 	}
-	log.Fatal((&http.Server{Addr: addr, Handler: routes(static), ReadHeaderTimeout: 10 * time.Second}).ListenAndServe())
+	server := &http.Server{
+		Addr: addr, Handler: routes(static),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+	log.Fatal(server.ListenAndServe())
 }

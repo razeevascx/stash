@@ -19,12 +19,25 @@ const Denied = "Use a public HTTP or HTTPS media link."
 
 var ErrBlocked = errors.New(Denied)
 
+var reservedNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+}
+
 func public(ip netip.Addr) bool {
 	if !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return false
 	}
-	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "168.63.129.16/32"} {
-		if netip.MustParsePrefix(s).Contains(ip) {
+	for _, prefix := range reservedNetworks {
+		if prefix.Contains(ip) {
 			return false
 		}
 	}
@@ -49,13 +62,29 @@ func MediaURL(s string) (*url.URL, bool) {
 	}
 	return u, true
 }
-func ValidURL(ctx context.Context, s string) bool {
+
+// CheckedHosts reuses successful DNS checks within one batch only.
+// The proxy still resolves and validates every new connection.
+type CheckedHosts map[string]bool
+
+func (hosts CheckedHosts) Check(ctx context.Context, s string) error {
 	u, ok := MediaURL(s)
 	if !ok {
-		return false
+		return ErrBlocked
 	}
-	_, e := Resolve(ctx, u.Hostname())
-	return e == nil
+	host := strings.ToLower(u.Hostname())
+	if hosts[host] {
+		return nil
+	}
+	_, err := Resolve(ctx, host)
+	if err == nil && hosts != nil {
+		hosts[host] = true
+	}
+	return err
+}
+
+func ValidURL(ctx context.Context, s string) bool {
+	return CheckedHosts(nil).Check(ctx, s) == nil
 }
 func dial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, e := net.SplitHostPort(address)

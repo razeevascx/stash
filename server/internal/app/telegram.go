@@ -26,13 +26,14 @@ const telegramPath = "state/telegram.json"
 const telegramLimit = 50_000_000
 
 type telegramReply struct {
-	Session string
-	Message int64 // the user's original message
-	Loading int64 // our "Downloading…" message, replaced when the job finishes
+	Temporary bool
+	Session   string
+	Message   int64 // the user's original message
+	Loading   int64 // our "Downloading…" message, replaced when the job finishes
 }
 
 const queued = "Queued in Stash."
-const maxBatch = 50 // most items queued from one gallery or playlist
+const maxBatch = 50 // maximum files per message
 
 // pending counts unfinished jobs per loading message (guarded by botMu), so the
 // loading message is removed only when the last item of a batch is done.
@@ -69,6 +70,7 @@ func pendingDone(id int64) bool {
 const loadingText = "⏳ Downloading…"
 
 type botConfig struct {
+	Temporary                      bool
 	Token, Username, Session, Code string
 	Chat, Offset, Expires          int64
 }
@@ -85,19 +87,9 @@ var tokenPattern = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]{20,200}$`)
 var telegramClient = &http.Client{Transport: outbound.Transport, Timeout: 3 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func storeBot(c botConfig) bool {
-	f, err := os.CreateTemp("state", ".telegram-*")
-	if err != nil {
-		log.Printf("telegram: cannot create temp settings file: %v", err)
-		return false
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(c)
-	if f.Close() != nil || err != nil {
-		log.Printf("telegram: cannot write settings file")
-		return false
-	}
-	if err := os.Rename(f.Name(), telegramPath); err != nil {
-		log.Printf("telegram: cannot save settings: %v", err)
+	data, err := json.Marshal(c)
+	if err != nil || writePrivateFile(telegramPath, data) != nil {
+		log.Print("telegram: cannot save settings")
 		return false
 	}
 	return true
@@ -162,7 +154,10 @@ func telegramJSON(ctx context.Context, token, method string, args, out any) bool
 
 func telegramSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	var input struct{ Action, Token string }
+	var input struct {
+		Action, Token string
+		Temporary     bool
+	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil {
 		http.Error(w, "Invalid settings.", 400)
 		return
@@ -203,6 +198,18 @@ func telegramSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		runBot(c)
+	case "storage":
+		if bot == nil {
+			http.Error(w, "Connect a bot first.", 409)
+			return
+		}
+		c := bot.config
+		c.Temporary = input.Temporary
+		if !storeBot(c) {
+			http.Error(w, "Could not save bot settings.", 500)
+			return
+		}
+		bot.config = c
 	case "status":
 	default:
 		http.Error(w, "Unknown Telegram action.", 400)
@@ -211,6 +218,7 @@ func telegramSettings(w http.ResponseWriter, r *http.Request) {
 	status := map[string]any{}
 	if bot != nil {
 		c := &bot.config
+		status["temporary"] = c.Temporary
 		status["username"] = c.Username
 		status["offline"] = bot.offline
 		status["paired"] = c.Chat != 0
@@ -299,53 +307,135 @@ func (b *telegramBot) receive(u telegramUpdate) {
 	if !saved {
 		return
 	}
-	msg := "Send one public video, audio or image link. Files over 50 MB stay in your Stash library."
+	msg := "Send public links or playlists, one link per line (up to 50 files). Files over 50 MB stay in your Stash library."
+	if c.Temporary {
+		msg = "Send public links or playlists, one link per line (up to 50 files). Files are temporary and deleted after the upload attempt. Maximum size: 50 MB."
+	}
 	if !pairing {
-		if _, ok := outbound.MediaURL(text); ok {
-			// Send the loading message first so the job can never finish before its ID is known.
-			reply := telegramReply{Session: c.Session, Message: m.ID, Loading: telegramSend(b.ctx, c, m.ID, loadingText)}
-			p, problem := inspectSource(b.ctx, text, "", false, false)
-			if problem == "" {
-				problem = queueTelegram(b.ctx, text, p, reply)
+		if links := telegramLinks(text); len(links) > 0 {
+			reply := telegramReply{Temporary: c.Temporary, Session: c.Session, Message: m.ID, Loading: telegramSend(b.ctx, c, m.ID, loadingText)}
+			entries, notice := telegramEntries(b.ctx, links, func(ctx context.Context, link string) (Preview, string) {
+				return inspectSource(ctx, link, "", false, false)
+			})
+			if len(entries) == 0 {
+				telegramFinish(b.ctx, c, reply, notice)
+				return
 			}
-			if problem == queued {
-				return // the loading message stays until the download is done
+			if problem := queueTelegram(b.ctx, entries, reply); problem != queued {
+				telegramFinish(b.ctx, c, reply, problem)
+			} else if notice != "" {
+				telegramMessage(b.ctx, c, m.ID, notice)
 			}
-			telegramFinish(b.ctx, c, reply, problem)
 			return
 		}
 	}
 	telegramMessage(b.ctx, c, m.ID, msg)
 }
 
-func queueTelegram(ctx context.Context, link string, p Preview, reply telegramReply) string {
-	type entry struct{ link, title string }
-	entries := []entry{{link, p.Title}}
-	mode := "best"
-	switch {
-	case p.Gallery:
-		mode = "gallery"
-	case !p.Video:
-		mode = "audio"
+func telegramLinks(text string) []string {
+	links := strings.Fields(text)
+	for _, link := range links {
+		if _, ok := outbound.MediaURL(link); !ok {
+			return nil
+		}
 	}
-	// Galleries and playlists: queue every item instead of asking the user to pick.
-	if p.Gallery || p.Playlist != "" {
-		entries = entries[:0]
+	return links
+}
+
+type telegramEntry struct{ link, title, mode string }
+
+// Expand only photo posts inside playlists. Ordinary video items already have
+// a download URL and must not trigger recursive playlist inspection.
+func telegramEntries(parent context.Context, links []string, inspect func(context.Context, string) (Preview, string)) ([]telegramEntry, string) {
+	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
+	defer cancel()
+	var entries []telegramEntry
+	var notice string
+	seen := map[string]bool{}
+	checked := outbound.CheckedHosts{}
+	const limit = "Reached the 50-file limit. Send remaining posts separately."
+	const skipped = "Some items were unavailable and were skipped."
+	var expand func(string, bool)
+	expand = func(link string, nested bool) {
+		if seen[link] || notice == limit {
+			return
+		}
+		if len(entries) >= maxBatch {
+			notice = limit
+			return
+		}
+		seen[link] = true
+		p, err := inspect(ctx, link)
+		if err != "" {
+			notice = skipped
+			if !nested && len(links) == 1 {
+				notice = err
+			}
+			return
+		}
+		mode := "best"
+		if p.Gallery {
+			mode = "gallery"
+		} else if !p.Video {
+			mode = "audio"
+		}
+		if !p.valid(mode) || (nested && !p.Gallery) {
+			notice = skipped
+			return
+		}
+		if !p.Gallery && p.Playlist == "" {
+			entries = append(entries, telegramEntry{link, p.Title, mode})
+			return
+		}
+		// Keep a photo post and its soundtrack together at the batch boundary.
+		if tiktokPhoto(link) && len(entries)+len(p.Items) > maxBatch {
+			notice = limit
+			return
+		}
 		for _, item := range p.Items {
-			if len(entries) == maxBatch {
-				break
+			if notice == limit {
+				return
 			}
-			if item.source != "" && outbound.ValidURL(ctx, item.source) {
-				entries = append(entries, entry{item.source, item.Title})
+			if ctx.Err() != nil {
+				notice = skipped
+				return
 			}
-		}
-		if len(entries) == 0 {
-			return "No supported media found."
+			if len(entries) >= maxBatch {
+				notice = limit
+				return
+			}
+			if item.Unavailable || item.source == "" {
+				notice = skipped
+				continue
+			}
+			if !p.Gallery && tiktokPhoto(item.source) {
+				expand(item.source, true)
+				continue
+			}
+			if checked.Check(ctx, item.source) != nil {
+				notice = skipped
+				continue
+			}
+			entries = append(entries, telegramEntry{item.source, item.Title, item.downloadMode(mode)})
 		}
 	}
-	if !p.valid(mode) {
-		return "No supported media found."
+	for _, link := range links {
+		if ctx.Err() != nil {
+			notice = skipped
+			break
+		}
+		expand(link, false)
+		if notice == limit {
+			break
+		}
 	}
+	if len(entries) == 0 && (notice == "" || notice == skipped) {
+		notice = "No supported media found."
+	}
+	return entries, notice
+}
+
+func queueTelegram(ctx context.Context, entries []telegramEntry, reply telegramReply) string {
 	// Register the batch first so a fast job can't finish before it is counted.
 	pendingAdd(reply.Loading, len(entries))
 	n, problem := func() (int, string) {
@@ -357,36 +447,30 @@ func queueTelegram(ctx context.Context, link string, p Preview, reply telegramRe
 		if free() < reserve {
 			return 0, low
 		}
-		n, saveFailed := 0, false
-		for _, e := range entries {
-			dup := false
-			for _, j := range jobs {
-				if j.Source == e.link && (j.Status == "queued" || j.Status == "paused" || running[j.ID] != nil) {
-					dup = true
-					break
-				}
-			}
-			if dup {
+		active := activeSources("")
+		batch := make([]*Job, 0, len(entries))
+		now := time.Now()
+		var options DownloadOptions
+		if !reply.Temporary {
+			options.Folder = "Telegram"
+		}
+		for i, e := range entries {
+			if active[e.link] {
 				continue
 			}
+			active[e.link] = true
 			r := reply
-			now := time.Now()
-			j := &Job{ID: rand.Text(), Created: now.Unix(), Submitted: now.UnixNano(), Source: e.link, Title: clean(e.title), Mode: mode, Status: "queued", Telegram: &r}
-			if writeJob(db, j) != nil {
-				saveFailed = true
-				break
-			}
-			jobs = append(jobs, j)
-			n++
+			j := newJob(now, i, e.link, clean(e.title), e.mode, options)
+			j.Telegram = &r
+			batch = append(batch, j)
 		}
-		if n == 0 && saveFailed {
-			return 0, "Could not save the download."
-		}
-		if n == 0 {
+		if len(batch) == 0 {
 			return 0, "This link is already in the queue."
 		}
-		signal()
-		return n, ""
+		if err := enqueueBatch(batch); err != nil {
+			return 0, "Could not save the download."
+		}
+		return len(batch), ""
 	}()
 	// Release the slots for items that were not queued.
 	if n < len(entries) {
@@ -437,49 +521,65 @@ func telegramDelete(ctx context.Context, c botConfig, id int64) {
 var uploads = make(chan struct{}, 2)
 
 func notifyTelegram(j *Job) {
-	if j.Telegram == nil {
-		return
+	if j.Telegram != nil {
+		go deliverTelegram(context.Background(), *j.Telegram, j.Status, j.File, j.Title, "")
 	}
+}
+
+func deliverTelegram(jobCtx context.Context, r telegramReply, status, name, title, stagedPath string) {
 	botMu.Lock()
 	b := bot
-	if b == nil || b.config.Session != j.Telegram.Session || b.config.Chat == 0 {
+	if b == nil || b.config.Session != r.Session || b.config.Chat == 0 {
 		botMu.Unlock()
 		return
 	}
 	c := b.config
 	botMu.Unlock()
-	r, status, name, title := *j.Telegram, j.Status, j.File, j.Title
-	go func() {
-		select {
-		case uploads <- struct{}{}:
-			defer func() { <-uploads }()
-		case <-b.ctx.Done():
+	select {
+	case uploads <- struct{}{}:
+		defer func() { <-uploads }()
+	case <-b.ctx.Done():
+		return
+	case <-jobCtx.Done():
+		return
+	}
+	msg := "Download " + status + "."
+	if status == "complete" {
+		ctx, cancel := context.WithCancel(b.ctx)
+		defer cancel()
+		stop := context.AfterFunc(jobCtx, cancel)
+		defer stop()
+		msg = sendDocument(ctx, c, r.Message, name, stagedPath)
+		if jobCtx.Err() != nil {
 			return
 		}
-		msg := "Download " + status + "."
-		if status == "complete" {
-			msg = sendDocument(b.ctx, c, r.Message, name)
+	}
+	// Empty msg means the file was sent. Errors go out as their own message,
+	// and the loading message is removed once every item in the batch is done.
+	if msg != "" {
+		if title != "" {
+			msg = title + ": " + msg
 		}
-		// Empty msg means the file was sent. Errors go out as their own message,
-		// and the loading message is removed once every item in the batch is done.
-		if msg != "" {
-			if title != "" {
-				msg = title + ": " + msg
-			}
-			telegramMessage(b.ctx, c, r.Message, msg)
-		}
-		if pendingDone(r.Loading) {
-			telegramDelete(b.ctx, c, r.Loading)
-		}
-	}()
+		telegramMessage(b.ctx, c, r.Message, msg)
+	}
+	if pendingDone(r.Loading) {
+		telegramDelete(b.ctx, c, r.Loading)
+	}
 }
 
-func sendDocument(ctx context.Context, c botConfig, id int64, name string) string {
-	const failed = "Could not send the file. Check your Stash library."
-	if filepath.Base(name) != name {
-		return failed
+func sendDocument(ctx context.Context, c botConfig, id int64, name, stagedPath string) string {
+	failed := "Could not send the file. Check your Stash library."
+	tooLarge := "This file exceeds Telegram’s 50 MB limit. It’s saved in your Stash library."
+	var f *os.File
+	var err error
+	if stagedPath != "" {
+		failed = "Could not send the file. Temporary downloads are not saved."
+		tooLarge = "This file exceeds Telegram’s 50 MB limit. Temporary downloads are not saved."
+		f, err = os.Open(stagedPath)
+	} else {
+		f, err = os.OpenInRoot(media, name)
 	}
-	f, err := os.OpenInRoot(media, name)
+	name = filepath.Base(name)
 	if err != nil {
 		return failed
 	}
@@ -489,7 +589,7 @@ func sendDocument(ctx context.Context, c botConfig, id int64, name string) strin
 		return failed
 	}
 	if info.Size() > telegramLimit {
-		return "This file exceeds Telegram’s 50 MB limit. It’s saved in your Stash library."
+		return tooLarge
 	}
 	// Send as inline media where Telegram supports it, so it previews in full
 	// instead of showing as a file attachment.

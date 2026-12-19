@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 export function useBatch() {
   const [ids, setIds] = useState<Set<string>>();
-  return {
+  return useMemo(() => ({
     ids,
     setIds,
     toggle: (id: string, title: string) =>
@@ -20,5 +20,5 @@ export function useBatch() {
           {ids.has(id) ? "Selected" : "Select"}
         </button>
       ),
-  };
+  }), [ids]);
 }

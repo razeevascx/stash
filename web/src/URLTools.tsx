@@ -1,3 +1,4 @@
+import { availableIndices } from "./queue";
 import { useRef, useState } from "react";
 import { Copy, FileInput, FileOutput } from "lucide-react";
 import { toast } from "./hangry/components/toast-store";
@@ -97,10 +98,7 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
           )
         ).json();
         if (p.Playlist) {
-          const Indices = p.Items.flatMap(
-            (item: { Unavailable: boolean }, index: number) =>
-              item.Unavailable ? [] : [index],
-          );
+          const Indices = availableIndices(p);
           const response = await post(
             "api/playlist",
             {

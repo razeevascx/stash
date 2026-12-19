@@ -3,44 +3,107 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
+	"sync"
 	"time"
 )
 
-func events(w http.ResponseWriter, r *http.Request) {
+type eventSnapshot struct {
+	frame     []byte
+	filesJSON []byte
+	revision  uint64
+	digest    [32]byte
+	expires   time.Time
+}
+
+type eventStream struct {
+	lock   sync.Mutex
+	latest eventSnapshot
+	files  []File
+}
+
+// Build at most one immutable frame per second, only while clients are connected.
+func (stream *eventStream) snapshot() eventSnapshot {
+	stream.lock.Lock()
+	defer stream.lock.Unlock()
+	if time.Now().Before(stream.latest.expires) {
+		return stream.latest
+	}
+
+	mu.Lock()
+	list := make([]Job, len(jobs))
+	for i, j := range jobs {
+		list[i] = *j
+		list[i].Source = ""
+		list[i].Telegram = nil
+		list[i].password = ""
+	}
+	mu.Unlock()
+
+	files := library()
+	next := stream.latest
+	if next.filesJSON == nil || !slices.Equal(stream.files, files) {
+		stream.files = files
+		next.filesJSON, _ = json.Marshal(files)
+		next.revision++
+	}
+
+	data, _ := json.Marshal(map[string]any{
+		"jobs": list, "free": free(), "reserve": reserve,
+		"cookies": cookiesConfigured(), "aria": ariaAvailable(), "subscriptions": subscriptions(),
+	})
+	frame := make([]byte, 0, len(data)+8)
+	frame = append(frame, "data: "...)
+	frame = append(frame, data...)
+	frame = append(frame, '\n', '\n')
+	next.frame = frame
+	next.digest = sha256.Sum256(data)
+	next.expires = time.Now().Add(time.Second)
+	stream.latest = next
+	return next
+}
+
+// Each connection starts with a full snapshot. Only opted-in clients can
+// reuse an unchanged Library. Write the cached array without copying it.
+func (s eventSnapshot) writeTo(w http.ResponseWriter, compact bool, previousRevision uint64) error {
+	if compact && previousRevision == s.revision {
+		_, err := w.Write(s.frame)
+		return err
+	}
+	// Insert the files field before the closing brace and SSE delimiter.
+	end := len(s.frame) - len("}\n\n")
+	for _, part := range [][]byte{s.frame[:end], []byte(`,"files":`), s.filesJSON, s.frame[end:]} {
+		if _, err := w.Write(part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (stream *eventStream) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
+	compact := r.URL.Query().Get("compact") == "1"
+	var revision uint64
 	var previous [32]byte
 	var sent time.Time
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	for {
-		mu.Lock()
-		list := []Job{}
-		for _, j := range jobs {
-			v := *j
-			v.Source = ""
-			v.Telegram = nil
-			v.password = ""
-			list = append(list, v)
-		}
-		mu.Unlock()
-		b, _ := json.Marshal(map[string]any{"jobs": list, "files": library(), "free": free(), "reserve": reserve, "cookies": cookiesConfigured(), "aria": ariaAvailable(), "subscriptions": subscriptions()})
-		digest := sha256.Sum256(b)
-		if digest != previous || time.Since(sent) >= 15*time.Second {
-			previous = digest
-			sent = time.Now()
-			if _, e := fmt.Fprintf(w, "data: %s\n\n", b); e != nil {
+		snapshot := stream.snapshot()
+		if snapshot.revision != revision || snapshot.digest != previous || time.Since(sent) >= 15*time.Second {
+			if err := snapshot.writeTo(w, compact, revision); err != nil {
 				return
 			}
 			w.(http.Flusher).Flush()
+			revision = snapshot.revision
+			previous = snapshot.digest
+			sent = time.Now()
 		}
 		select {
 		case <-r.Context().Done():
 			return
-		case <-tick.C:
+		case <-time.After(time.Until(snapshot.expires)):
 		}
 	}
 }
@@ -48,7 +111,8 @@ func events(w http.ResponseWriter, r *http.Request) {
 func routes(static fs.FS) http.Handler {
 	m := http.NewServeMux()
 	m.Handle("GET /", http.FileServerFS(static))
-	m.HandleFunc("GET /events", events)
+	stream := new(eventStream)
+	m.HandleFunc("GET /events", stream.events)
 	m.HandleFunc("GET /api/preview/{id}/{index}", itemPreview)
 	m.HandleFunc("GET /api/cover/{id}", cover)
 	m.HandleFunc("GET /files/{id}", files)
@@ -58,8 +122,12 @@ func routes(static fs.FS) http.Handler {
 	m.HandleFunc("POST /api/telegram", telegramSettings)
 	m.HandleFunc("POST /api/{op}", action)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'")
 		if r.Method == "POST" && r.Header.Get("X-Stash") != "1" {
 			http.Error(w, "Forbidden", 403)
 			return

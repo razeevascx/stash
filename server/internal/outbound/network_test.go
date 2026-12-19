@@ -31,3 +31,13 @@ func TestNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchChecks(t *testing.T) {
+	hosts := CheckedHosts{}
+	if hosts.Check(t.Context(), "https://8.8.8.8/a") != nil || hosts.Check(t.Context(), "https://8.8.8.8/b") != nil || len(hosts) != 1 {
+		t.Fatal("expected one checked host")
+	}
+	if hosts.Check(t.Context(), "https://8.8.8.8:9000/c") == nil || hosts.Check(t.Context(), "https://127.0.0.1/c") == nil || len(hosts) != 1 {
+		t.Fatal("invalid URL accepted")
+	}
+}

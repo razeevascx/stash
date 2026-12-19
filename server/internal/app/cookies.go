@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -67,18 +68,7 @@ func uploadCookies(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Choose a Netscape cookies.txt file with at least one valid cookie.", 400)
 		return
 	}
-	f, err := os.CreateTemp("state", ".cookies-*")
-	if err == nil {
-		defer os.Remove(f.Name())
-		_, err = f.Write(data)
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err == nil {
-			err = os.Rename(f.Name(), cookiePath)
-		}
-	}
-	if err != nil {
+	if writePrivateFile(cookiePath, data) != nil {
 		http.Error(w, "Could not save cookies. Check private storage.", 500)
 		return
 	}
@@ -90,4 +80,24 @@ func removeCookies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func cookieArguments(enabled bool) ([]string, func(), error) {
+	cleanup := func() {}
+	if !enabled {
+		return nil, cleanup, nil
+	}
+	unavailable := errors.New("Server cookies are unavailable.")
+	if !cookiesConfigured() {
+		return nil, cleanup, unavailable
+	}
+	data, err := os.ReadFile(cookiePath)
+	if err != nil {
+		return nil, cleanup, unavailable
+	}
+	path, err := writeTempFile("", "stash-cookies-*", data)
+	if err != nil {
+		return nil, cleanup, unavailable
+	}
+	return []string{"--cookies", path}, func() { os.Remove(path) }, nil
 }

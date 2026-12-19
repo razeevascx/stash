@@ -1,7 +1,6 @@
 package app
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -93,7 +92,8 @@ func action(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		thumbnail = p.Thumb
-		next = &Job{password: a.Password, Protected: p.protected, Options: a.Options, Source: a.URL, Title: a.Options.title(p.Title), Mode: a.Mode, ID: rand.Text(), Created: time.Now().Unix()}
+		next = newJob(time.Now(), 0, a.URL, p.Title, a.Mode, a.Options)
+		next.password, next.Protected = a.Password, p.protected
 	} else {
 		for i, j := range jobs {
 			if j.ID != a.ID {
@@ -129,10 +129,10 @@ func action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, j := range jobs {
-		if j == next || j.Source != next.Source || (j.Mode != next.Mode && (standalone(j.Mode) || standalone(next.Mode))) {
+		if j == next || j.Source != next.Source || !sameDownload(j.Mode, next.Mode) {
 			continue
 		}
-		if j.Status == "queued" || j.Status == "paused" || running[j.ID] != nil {
+		if j.active() {
 			fail("This link is already in the queue.")
 			return
 		}
@@ -152,10 +152,9 @@ func action(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	next.Submitted = time.Now().UnixNano()
-	next.Status = "queued"
-	if op == "add" {
-		next.Status = next.Options.initialStatus()
+	if op == "retry" {
+		next.Submitted = time.Now().UnixNano()
+		next.Status = "queued"
 	}
 	next.Error = ""
 	next.File = ""

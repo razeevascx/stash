@@ -2,6 +2,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ImageIcon,
+  Music,
   Film,
   Moon,
   Sun,
@@ -21,22 +22,33 @@ import { defaults, type Subscription } from "./downloadSettings";
 import { ImageViewer } from "./ImageViewer";
 import { MediaPlayer } from "./MediaPlayer";
 import { duration } from "./duration";
-import { useLayoutEffect, useEffect, useState, useRef } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { Select } from "./Select";
 import { Toaster } from "./hangry/components/toast";
 import { toast } from "./hangry/components/toast-store";
 import { Lightbox } from "./hangry/components/lightbox";
+import {
+  fileURL,
+  libraryItems,
+  mediaType,
+  sameFiles,
+  titleFor,
+  visibleFiles,
+  type Media,
+  type LibraryItem,
+} from "./library";
+import { availableIndices, isCancellable, isPausable, isRetryable } from "./queue";
 import { Landscape } from "./Landscape";
 
-type Media = {
-  Cover?: string;
-  Title?: string;
-  ID: string;
-  Name: string;
-  Size: number;
-  Date: number;
-};
 type Job = {
   File: string;
   Cover: boolean;
@@ -67,6 +79,7 @@ type Preview = {
   Playlist?: string;
   Items?: {
     Format?: string;
+    Audio?: boolean;
     Title: string;
     Duration: number;
     Unavailable: boolean;
@@ -80,11 +93,7 @@ type Preview = {
   Audio: boolean;
   Video: boolean;
 };
-function availableIndices(preview?: Preview | null) {
-  return (
-    preview?.Items?.flatMap((item, i) => (item.Unavailable ? [] : [i])) ?? []
-  );
-}
+const libraryDate = new Intl.DateTimeFormat();
 
 const paths = {
   share: "M12 15V3m-4 4 4-4 4 4M5 11H4v10h16V11h-1",
@@ -127,8 +136,7 @@ function Icon({ name }: { name: keyof typeof paths }) {
   );
 }
 function ShareButton({ id, title }: { id: string; title: string }) {
-  const linkDialog = useRef<HTMLDialogElement>(null);
-  const linkInput = useRef<HTMLInputElement>(null);
+  const [fallback, setFallback] = useState("");
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -136,7 +144,7 @@ function ShareButton({ id, title }: { id: string; title: string }) {
     return () => clearTimeout(timer);
   }, [copied]);
   async function share() {
-    const url = new URL("files/" + id, location.origin + location.pathname)
+    const url = new URL(fileURL(id), location.origin + location.pathname)
       .href;
     if (navigator.share) {
       try {
@@ -151,11 +159,7 @@ function ShareButton({ id, title }: { id: string; title: string }) {
       setCopied(true);
       toast.success("Link copied");
     } catch {
-      if (linkInput.current) {
-        linkInput.current.value = url;
-        linkDialog.current?.showModal();
-        linkInput.current.select();
-      }
+      setFallback(url);
     }
   }
   return (
@@ -172,20 +176,26 @@ function ShareButton({ id, title }: { id: string; title: string }) {
           {copied ? "Link copied" : ""}
         </span>
       </button>
-      <dialog ref={linkDialog} aria-label="Copy link">
-        <form method="dialog">
-          <h2>Copy link</h2>
-          <input
-            ref={linkInput}
-            readOnly
-            aria-label="Download link"
-            onFocus={(e) => e.target.select()}
-          />
-          <div>
-            <button>Done</button>
-          </div>
-        </form>
-      </dialog>
+      {fallback && (
+        <dialog
+          ref={(dialog) => dialog?.showModal()}
+          aria-label="Copy link"
+          onClose={() => setFallback("")}
+        >
+          <form method="dialog">
+            <h2>Copy link</h2>
+            <input
+              readOnly
+              value={fallback}
+              aria-label="Download link"
+              onFocus={(e) => e.target.select()}
+            />
+            <div>
+              <button>Done</button>
+            </div>
+          </form>
+        </dialog>
+      )}
     </>
   );
 }
@@ -208,9 +218,10 @@ function Thumbnail({
   const [visible, setVisible] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const cover = !coverFailed && (file?.Cover || (job?.Cover && job.ID));
-  const image = file && mediaType(file.Name) === "Images";
+  const kind = file && mediaType(file.Name);
+  const image = file && kind === "Images";
   const captions = file
-    ? mediaType(file.Name) === "Captions"
+    ? kind === "Captions"
     : job?.Mode.match(/^(srt|vtt|txt|ttml|sbv|scc|dfxp):/);
   const frame = !cover && file && !audio && !image && !captions && !frameFailed;
   useEffect(() => {
@@ -238,7 +249,7 @@ function Thumbnail({
         }
       />
       {image ? (
-        <img loading="lazy" alt="" src={"files/" + file.ID} />
+        <img loading="lazy" alt="" src={fileURL(file.ID)} />
       ) : cover ? (
         <img
           loading="lazy"
@@ -253,7 +264,7 @@ function Thumbnail({
             muted
             playsInline
             preload="metadata"
-            src={"files/" + file.ID}
+            src={fileURL(file.ID)}
             onLoadedMetadata={({ currentTarget: v }) => {
               if (Number.isFinite(v.duration))
                 v.currentTime = Math.min(v.duration * 0.1, 10);
@@ -269,18 +280,16 @@ function Thumbnail({
 function Player({
   file: initial,
   files,
-  titleFor,
 }: {
-  file: Media;
-  files: Media[];
-  titleFor: (file: Media) => string;
+  file: LibraryItem;
+  files: LibraryItem[];
 }) {
   const [id, setId] = useState(initial.ID);
-  const type = mediaType(initial.Name);
-  const group = files.filter((f) => mediaType(f.Name) === type);
+  const type = initial.kind;
+  const group = files.filter((f) => f.kind === type);
   const file = group.find((f) => f.ID === id) ?? initial;
   const index = group.indexOf(file);
-  const title = titleFor(file);
+  const title = file.Title;
   const kind = type === "Images" ? "image" : type.toLowerCase();
   function move(step: number) {
     setId(group[(index + step + group.length) % group.length].ID);
@@ -306,11 +315,11 @@ function Player({
         }}
       >
         {kind === "image" ? (
-          <ImageViewer key={file.ID} src={"files/" + file.ID} title={title} />
+          <ImageViewer key={file.ID} src={fileURL(file.ID)} title={title} />
         ) : (
           <MediaPlayer
             key={file.ID}
-            src={"files/" + file.ID}
+            src={fileURL(file.ID)}
             title={title}
             audio={type === "Audio"}
           />
@@ -340,21 +349,12 @@ function Player({
           {file.Name.split(".").pop()?.toUpperCase()} · {size(file.Size)}
         </small>
         <ShareButton id={file.ID} title={title} />
-        <a download aria-label="Save" href={"files/" + file.ID + "?save"}>
+        <a download aria-label="Save" href={fileURL(file.ID, true)}>
           <Icon name="download" />
           <span>Save</span>
         </a>
       </div>
     </>
-  );
-}
-function fileTitle(name: string) {
-  return (
-    name
-      .split("/")
-      .pop()
-      ?.replace(/( \[[A-Za-z0-9]{12}\])?\.[^.]+$/, "")
-      .replaceAll("_", " ") || name
   );
 }
 function EditableTitle({
@@ -481,13 +481,6 @@ const audioFormats = ["audio", "mp3", "m4a", "opus", "flac", "wav"];
 const defaultHeights = [2160, 1440, 1080, 720, 480, 360, 240];
 const captionFormats = ["srt", "vtt", "txt", "ttml", "sbv", "scc", "dfxp"];
 const imageFormats = ["jpg", "png"];
-function mediaType(name: string) {
-  if (/\.(jpe?g|png|webp|gif|avif)$/i.test(name)) return "Images";
-  if (/\.(srt|vtt|txt|ttml|sbv|scc|dfxp)$/i.test(name)) return "Captions";
-  return /\.(mp3|opus|wav|m4a|flac|ogg|oga|aac|weba|aiff|wma)$/i.test(name)
-    ? "Audio"
-    : "Video";
-}
 const views = ["Queue", "Library", "Subscriptions"] as const;
 const viewKey = "stash:view:" + location.pathname;
 
@@ -518,6 +511,7 @@ function readPreferences() {
 }
 
 type BotStatus = {
+  temporary?: boolean;
   username?: string;
   link?: string;
   paired?: boolean;
@@ -556,11 +550,14 @@ function TelegramSettings() {
       window.clearTimeout(timer);
     };
   }, [busy, editing, status?.paired]);
-  async function change(action: "connect" | "disconnect", token?: string) {
+  async function change(
+    action: "connect" | "disconnect" | "storage",
+    params?: { token?: string; temporary?: boolean },
+  ) {
     setBusy(true);
     setError("");
     try {
-      setStatus(await (await post("api/telegram", { action, token })).json());
+      setStatus(await (await post("api/telegram", { action, ...params })).json());
       setEditing(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not update the bot.");
@@ -600,7 +597,7 @@ function TelegramSettings() {
             const form = e.currentTarget;
             const token = String(new FormData(form).get("token"));
             form.reset();
-            void change("connect", token);
+            void change("connect", { token });
           }}
         >
           <small>
@@ -624,6 +621,19 @@ function TelegramSettings() {
           </button>
         </form>
       )}
+      {connected && (
+        <PreferenceSwitch
+          label="Save Telegram downloads to Library"
+          description={
+            status?.temporary
+              ? "Temporary files are deleted after the send attempt, even if delivery fails."
+              : "Keep new downloads in the Telegram folder, including files over 50 MB."
+          }
+          checked={!status?.temporary}
+          disabled={busy}
+          onChange={(save) => void change("storage", { temporary: !save })}
+        />
+      )}
       {status?.link && (
         <small className="bot-note">
           <a href={status.link} target="_blank" rel="noreferrer">
@@ -634,8 +644,8 @@ function TelegramSettings() {
       )}
       {status?.paired && (
         <small className="bot-note">
-          Send one link at a time. Files over 50 MB stay in the Library. Turning
-          this off removes the saved token and pairing.
+          Send links or playlists, one per line. Up to 50 files per message and
+          50 MB per file. Turning off the bot removes its token and pairing.
         </small>
       )}
       {status?.offline && (
@@ -684,6 +694,81 @@ function PreferenceSwitch({
   );
 }
 
+const LibraryCards = memo(function LibraryCards({
+  files,
+  libraryBatch,
+  busy,
+  confirmDelete,
+}: {
+  files: LibraryItem[];
+  libraryBatch: ReturnType<typeof useBatch>;
+  busy: boolean;
+  confirmDelete: (file: Media) => void;
+}) {
+  return files.map((f) => (
+    <article className="card tile file" key={f.ID}>
+      {libraryBatch.toggle(f.ID, f.Title)}
+      <div className="tile-head">
+        <Thumbnail file={f} audio={f.kind === "Audio"} />
+        {f.kind !== "Captions" && (
+          <Lightbox
+            className={
+              f.kind === "Images"
+                ? "image-preview"
+                : "play-overlay"
+            }
+            src={fileURL(f.ID)}
+            alt={f.Title}
+            triggerLabel={
+              f.kind === "Images" ? "View image" : "Play"
+            }
+            trigger={
+              f.kind === "Images" ? (
+                <></>
+              ) : (
+                <span>
+                  <Icon name="play" />
+                </span>
+              )
+            }
+          >
+            <Player file={f} files={files} />
+          </Lightbox>
+        )}
+      </div>
+      <div className="grow">
+        <CardTitle
+          id={f.ID}
+          title={f.Title}
+          format={f.Name.split(".").pop()}
+        >
+          {size(f.Size)} ·{" "}
+          {libraryDate.format(f.Date * 1000)}
+        </CardTitle>
+      </div>
+      <div className="actions">
+        <a
+          aria-label={"Save " + f.Name}
+          download
+          href={fileURL(f.ID, true)}
+        >
+          <Icon name="download" />
+          Save
+        </a>
+        <ShareButton id={f.ID} title={f.Title} />
+        <button
+          className="danger"
+          disabled={busy}
+          aria-label={"Delete " + f.Name}
+          onClick={() => confirmDelete(f)}
+        >
+          <Icon name="trash" />
+        </button>
+      </div>
+    </article>
+  ));
+});
+
 export default function App() {
   const [preferences, setPreferences] = useState(readPreferences);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -729,7 +814,19 @@ export default function App() {
     Rate: "",
     Subtitle: "",
   });
+  const folderDialog = useRef<HTMLDialogElement>(null);
   const [downloadSettings, setSettings] = useState(defaults);
+  const folderChoices = useMemo(() => {
+    const choices = new Set([
+      "", "Videos", "Music", "Podcasts", "Courses", "Clips", "Images",
+      downloadSettings.Folder,
+    ]);
+    for (const { Name } of data.files) {
+      const slash = Name.indexOf("/");
+      if (slash > 0 && !Name.startsWith("@")) choices.add(Name.slice(0, slash));
+    }
+    return [...choices, "/custom"];
+  }, [data.files, downloadSettings.Folder]);
   const settings = { ...downloadSettings, Paused: !preferences.autoStart };
   const [password, setPassword] = useState("");
   const [cookieRefresh, refreshCookies] = useState(0);
@@ -777,31 +874,31 @@ export default function App() {
   const query = subscriptions ? subscriptionQuery : libraryQuery;
   const search = subscriptions ? searchSubscriptions : searchLibrary;
   const term = query.trim().toLowerCase();
-  const matches = (...values: string[]) =>
-    values.some((value) => value.toLowerCase().includes(term));
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    const stream = new EventSource("events");
+    const stream = new EventSource("events?compact=1");
     let last: Map<string, string> | undefined;
-    let knownFiles: Set<string> | undefined;
+    let previousFiles: Media[] | undefined;
     stream.onmessage = (e) => {
-      const next: Snapshot = JSON.parse(e.data);
+      const update: Omit<Snapshot, "files"> & { files?: Media[] } = JSON.parse(e.data);
+      const next: Snapshot = { ...update, files: update.files ?? previousFiles ?? [] };
       if (last)
         for (const job of next.jobs) {
           if (!last.has(job.ID) || last.get(job.ID) === job.Status) continue;
           if (job.Status === "failed")
             toast.error("Download failed", { description: job.Error });
         }
-      if (knownFiles) {
-        const added = next.files.filter((f) => !knownFiles?.has(f.ID));
+      if (previousFiles && sameFiles(previousFiles, next.files)) {
+        next.files = previousFiles;
+      } else if (previousFiles) {
+        const known = new Set(previousFiles.map((file) => file.ID));
+        const added = next.files.filter((file) => !known.has(file.ID));
         if (added.length === 1)
-          toast.success("Download complete", {
-            description: added[0].Title || fileTitle(added[0].Name),
-          });
+          toast.success("Download complete", { description: titleFor(added[0]) });
         else if (added.length > 1)
           toast.success(added.length + " files added to Library");
       }
-      knownFiles = new Set(next.files.map((f) => f.ID));
+      previousFiles = next.files;
       last = new Map(next.jobs.map((job) => [job.ID, job.Status]));
       setData(next);
       connect(true);
@@ -899,7 +996,7 @@ export default function App() {
         setView("Queue");
         if (path === "api/playlist") {
           const result = await response.json();
-          const message = `Queued ${result.Added} ${gallery ? "image" : "download"}${result.Added === 1 ? "" : "s"}`;
+          const message = `Queued ${result.Added} download${result.Added === 1 ? "" : "s"}`;
           if (result.Skipped)
             toast.warning(message, {
               description: `Skipped ${result.Skipped} due to limits or duplicates.`,
@@ -935,28 +1032,32 @@ export default function App() {
     }
   }
   const low = data.free < data.reserve;
-  const byFilename = new Map(data.files.map((f) => [f.Name, f]));
-  const titleFor = (f: Media) => f.Title || fileTitle(f.Name);
-  const files = data.files
-    .filter((f) => filter === "All files" || filter === mediaType(f.Name))
-    .filter((f) => matches(f.Name, titleFor(f)))
-    .sort((a, b) =>
-      order === "Name"
-        ? titleFor(a).localeCompare(titleFor(b))
-        : order === "Largest"
-          ? b.Size - a.Size
-          : order === "Oldest"
-            ? a.Date - b.Date
-            : b.Date - a.Date,
-    );
+  const showJobFiles = queue && data.jobs.length > 0;
+  const byFilename = useMemo(() => {
+    const index = new Map<string, Media>();
+    if (showJobFiles) {
+      for (const file of data.files) index.set(file.Name, file);
+    }
+    return index;
+  }, [showJobFiles, data.files]);
+  const library = useMemo(
+    () => (view === "Library" ? libraryItems(data.files) : []),
+    [view, data.files],
+  );
+  const files = useMemo(
+    () => visibleFiles(library, filter, term, order),
+    [library, filter, term, order],
+  );
+  const confirmDelete = useCallback((file: Media) => {
+    selectFile(file);
+    dialog.current?.showModal();
+  }, []);
   const queueBatch = useBatch(),
     libraryBatch = useBatch(),
     feedBatch = useBatch();
   const batchProps = { ask, disabled: busy || !online };
   const active = data.jobs;
-  const retryable = active.filter((job) =>
-    ["failed", "cancelled"].includes(job.Status),
-  );
+  const retryable = active.filter(isRetryable);
   const failedCount = retryable.filter((job) => job.Status === "failed").length;
   const cancelledCount = retryable.length - failedCount;
   const breakdown = [
@@ -966,7 +1067,7 @@ export default function App() {
     .filter(Boolean)
     .join(" · ");
   const feeds = (data.subscriptions ?? []).filter((feed) =>
-    matches(feed.Title),
+    feed.Title.toLowerCase().includes(term),
   );
   function addSubscription() {
     if (gallery) {
@@ -1013,20 +1114,20 @@ export default function App() {
       setBusy(false);
     }
   }
-  const canPauseAll = active.some(
-    (j) => j.Status === "queued" || j.Status === "downloading",
-  );
+  const canPauseAll = active.some(isPausable);
   const canResumeAll = active.some((j) => j.Status === "paused");
-  const cancellable = active.filter((job) =>
-    ["queued", "downloading", "paused", "processing", "pausing"].includes(
-      job.Status,
-    ),
-  );
+  const cancellable = active.filter(isCancellable);
   const available = availableIndices(preview);
   const allSelected =
     available.length > 0 && selectedVideos.size === available.length;
   const heights = preview?.Heights ?? defaultHeights;
   const tracks = preview?.Captions ?? [];
+  const trackLabels = new Map(tracks.map((track) => {
+    const name = track.Name.replace(/ *\(auto-generated\)$/i, "");
+    const label = name === track.Code ? name : name + " (" + track.Code + ")";
+    return [track.Code, label + (track.Auto ? " · Auto" : "")];
+  }));
+  const trackCodes = Array.from(trackLabels.keys());
   const playlistTracks = !!preview?.Playlist && !gallery;
   const supported =
     !preview ||
@@ -1084,7 +1185,7 @@ export default function App() {
         : "",
     ImageSize: gallery && imageSize !== "original" ? Number(imageSize) : 0,
     ImageFormat: gallery && imageFormat !== "original" ? imageFormat : "",
-    Folder: settings.Folder,
+    Folder: settings.Folder.trim(),
     Prefix: settings.Prefix.trim(),
     Start: canEmbed ? settings.Start.trim() : "",
     End: canEmbed ? settings.End.trim() : "",
@@ -1109,58 +1210,90 @@ export default function App() {
     : type === "Video" && container !== "original"
       ? container + ":" + mode
       : mode;
+  const queueDialog = useRef<HTMLDialogElement>(null);
   const bulk = (
-    <>
-      {queue && retryable.length > 0 && (
-        <div
-          className="queue-actions retryable-actions"
-          role="group"
-          aria-label="Failed and cancelled downloads"
+    <div className="batch-actions">
+      <button
+        aria-haspopup="dialog"
+        onClick={() => queueDialog.current?.showModal()}
+      >
+        Queue actions
+      </button>
+      <dialog
+        ref={queueDialog}
+        aria-labelledby="queue-actions-title"
+        className="queue-actions"
+      >
+        <h2 id="queue-actions-title">Queue actions</h2>
+        <button
+          onClick={() => {
+            queueDialog.current?.close();
+            queueBatch.setIds(new Set());
+          }}
         >
-          <span>{breakdown}</span>
+          Select items
+        </button>
+        {cancellable.length > 1 && canPauseAll && (
+          <button
+            disabled={busy || !online}
+            onClick={() => {
+              queueDialog.current?.close();
+              void act("api/pause-all");
+            }}
+          >
+            Pause all
+          </button>
+        )}
+        {cancellable.length > 1 && canResumeAll && (
           <button
             disabled={busy || low || !online}
-            onClick={() => handleBulk("retry")}
+            onClick={() => {
+              queueDialog.current?.close();
+              void act("api/resume-all");
+            }}
           >
-            Retry all
+            Resume all
           </button>
-          <button
-            className="cancel-all"
-            disabled={busy || !online}
-            onClick={() => handleBulk("clear")}
-          >
-            Clear all
-          </button>
-        </div>
-      )}
-      {queue && cancellable.length > 1 && (
-        <div className="queue-actions" role="group" aria-label="Queue controls">
-          {canPauseAll && (
-            <button
-              disabled={busy || !online}
-              onClick={() => act("api/pause-all")}
-            >
-              Pause all
-            </button>
-          )}
-          {canResumeAll && (
+        )}
+        {retryable.length > 0 && (
+          <>
+            <small>{breakdown}</small>
             <button
               disabled={busy || low || !online}
-              onClick={() => act("api/resume-all")}
+              onClick={() => {
+                queueDialog.current?.close();
+                void handleBulk("retry");
+              }}
             >
-              Resume all
+              Retry all
             </button>
-          )}
+            <button
+              className="cancel-all"
+              disabled={busy || !online}
+              onClick={() => {
+                queueDialog.current?.close();
+                void handleBulk("clear");
+              }}
+            >
+              Clear all
+            </button>
+          </>
+        )}
+        {cancellable.length > 1 && (
           <button
             className="cancel-all"
             disabled={busy || !online}
-            onClick={() => cancelAllDialog.current?.showModal()}
+            onClick={() => {
+              queueDialog.current?.close();
+              cancelAllDialog.current?.showModal();
+            }}
           >
             Cancel all
           </button>
-        </div>
-      )}
-    </>
+        )}
+        <button onClick={() => queueDialog.current?.close()}>Close</button>
+      </dialog>
+    </div>
   );
   function resetInspection() {
     show(undefined);
@@ -1402,21 +1535,10 @@ export default function App() {
                   <Select
                     showLabel
                     label="Caption language"
-                    options={tracks.map((t) => t.Code)}
+                    options={trackCodes}
                     value={language}
                     onChange={setLanguage}
-                    display={(v) => {
-                      const track = tracks.find((t) => t.Code === v);
-                      if (!track) return v;
-                      const name = track.Name.replace(
-                        / *\(auto-generated\)$/i,
-                        "",
-                      );
-                      return (
-                        (name === v ? v : name + " (" + v + ")") +
-                        (track.Auto ? " · Auto" : "")
-                      );
-                    }}
+                    display={(v) => trackLabels.get(v) ?? v}
                   />
                 )}
                 {gallery ? (
@@ -1479,6 +1601,22 @@ export default function App() {
                     }
                   />
                 )}
+                <Select
+                  showLabel
+                  label="Save to folder"
+                  value={settings.Folder}
+                  onChange={(Folder) => {
+                    if (Folder === "/custom") {
+                      folderDialog.current?.showModal();
+                    } else {
+                      setSettings({ ...downloadSettings, Folder });
+                    }
+                  }}
+                  options={folderChoices}
+                  display={(s) =>
+                    s === "/custom" ? "New folder…" : s || "Default"
+                  }
+                />
                 <button
                   className="advanced-toggle"
                   aria-expanded={advanced}
@@ -1616,8 +1754,14 @@ export default function App() {
                                 selectVideos(next);
                               }}
                             >
-                              {preview.Gallery ? <ImageIcon /> : <Film />}
-                              {!item.Unavailable && (
+                              {item.Audio ? (
+                                <Music />
+                              ) : preview.Gallery ? (
+                                <ImageIcon />
+                              ) : (
+                                <Film />
+                              )}
+                              {!item.Unavailable && !item.Audio && (
                                 <img
                                   alt=""
                                   loading="lazy"
@@ -1661,13 +1805,6 @@ export default function App() {
               {advanced && (
                 <AdvancedOptions
                   value={settings}
-                  folders={Array.from(
-                    new Set(
-                      data.files
-                        .filter((f) => f.Name.includes("/"))
-                        .map((f) => f.Name.split("/")[0]),
-                    ),
-                  )}
                   change={(next) => {
                     if (settings.Cookies !== next.Cookies) resetInspection();
                     if (settings.Paused !== next.Paused)
@@ -1764,17 +1901,8 @@ export default function App() {
                       onChange={(Subtitle) =>
                         setExtras({ ...extras, Subtitle })
                       }
-                      options={["", ...tracks.map((t) => t.Code)]}
-                      display={(v) => {
-                        const track = tracks.find((t) => t.Code === v);
-                        return track
-                          ? track.Name +
-                              " (" +
-                              v +
-                              ")" +
-                              (track.Auto ? " · Auto" : "")
-                          : "Off";
-                      }}
+                      options={["", ...trackCodes]}
+                      display={(v) => trackLabels.get(v) ?? "Off"}
                     />
                   )}
                   {canEmbed && (
@@ -1785,6 +1913,7 @@ export default function App() {
                             <label key={key}>
                               <input
                                 type="checkbox"
+                                role="switch"
                                 checked={extras[key]}
                                 onChange={(e) =>
                                   setExtras({
@@ -1890,13 +2019,16 @@ export default function App() {
           </section>
         ) : queue ? (
           <section aria-label={view}>
-            {bulk}
-            <BatchActions
-              {...batchProps}
-              scope="Queue"
-              rows={active}
-              batch={queueBatch}
-            />
+            {queueBatch.ids ? (
+              <BatchActions
+                {...batchProps}
+                scope="Queue"
+                rows={active}
+                batch={queueBatch}
+              />
+            ) : active.length > 1 ? (
+              bulk
+            ) : null}
             <div className="list">
               {active.length === 0 && (
                 <div className="card empty">
@@ -1913,9 +2045,8 @@ export default function App() {
               )}
               {active.map((j) => {
                 const paused = j.Status === "paused";
-                const canPause =
-                  j.Status === "downloading" || j.Status === "queued";
-                const done = ["cancelled", "failed"].includes(j.Status);
+                const canPause = isPausable(j);
+                const done = isRetryable(j);
                 return (
                   <article className="card tile job" key={j.ID}>
                     {queueBatch.toggle(j.ID, j.Title)}
@@ -2002,7 +2133,7 @@ export default function App() {
                         </button>
                       )}
                       <button
-                        disabled={busy}
+                        disabled={busy || (!done && !isCancellable(j))}
                         onClick={() =>
                           act(done ? "api/clear" : "api/cancel", { ID: j.ID })
                         }
@@ -2020,7 +2151,7 @@ export default function App() {
             <BatchActions
               {...batchProps}
               scope="Library"
-              rows={files.map((f) => ({ ID: f.ID, Title: titleFor(f) }))}
+              rows={files}
               batch={libraryBatch}
             />
             <div className="list">
@@ -2051,71 +2182,12 @@ export default function App() {
                   )}
                 </div>
               )}
-              {files.map((f) => (
-                <article className="card tile file" key={f.ID}>
-                  {libraryBatch.toggle(f.ID, titleFor(f))}
-                  <div className="tile-head">
-                    <Thumbnail file={f} audio={mediaType(f.Name) === "Audio"} />
-                    {mediaType(f.Name) !== "Captions" && (
-                      <Lightbox
-                        className={
-                          mediaType(f.Name) === "Images"
-                            ? "image-preview"
-                            : "play-overlay"
-                        }
-                        src={"files/" + f.ID}
-                        alt={titleFor(f)}
-                        triggerLabel={
-                          mediaType(f.Name) === "Images" ? "View image" : "Play"
-                        }
-                        trigger={
-                          mediaType(f.Name) === "Images" ? (
-                            <></>
-                          ) : (
-                            <span>
-                              <Icon name="play" />
-                            </span>
-                          )
-                        }
-                      >
-                        <Player file={f} files={files} titleFor={titleFor} />
-                      </Lightbox>
-                    )}
-                  </div>
-                  <div className="grow">
-                    <CardTitle
-                      id={f.ID}
-                      title={titleFor(f)}
-                      format={f.Name.split(".").pop()}
-                    >
-                      {size(f.Size)} ·{" "}
-                      {new Date(f.Date * 1000).toLocaleDateString()}
-                    </CardTitle>
-                  </div>
-                  <div className="actions">
-                    <a
-                      aria-label={"Save " + f.Name}
-                      download
-                      href={"files/" + f.ID + "?save"}
-                    >
-                      <Icon name="download" />
-                      Save
-                    </a>
-                    <ShareButton id={f.ID} title={titleFor(f)} />
-                    <button
-                      className="danger"
-                      disabled={busy}
-                      aria-label={"Delete " + f.Name}
-                      onClick={() => {
-                        selectFile(f);
-                        dialog.current?.showModal();
-                      }}
-                    >
-                      <Icon name="trash" />
-                    </button>
-                  </div>
-                </article>
-              ))}
+              <LibraryCards
+                files={files}
+                libraryBatch={libraryBatch}
+                busy={busy}
+                confirmDelete={confirmDelete}
+              />
             </div>
           </section>
         )}
@@ -2233,6 +2305,53 @@ export default function App() {
             </div>
           </form>
         </dialog>
+        <dialog
+          ref={folderDialog}
+          className="feed-editor"
+          aria-labelledby="folder-title"
+          onClose={(e) => {
+            e.currentTarget.querySelector("input")?.setCustomValidity("");
+            e.currentTarget.querySelector("form")?.reset();
+          }}
+        >
+          <form
+            method="dialog"
+            onSubmit={(e) => {
+              const input = e.currentTarget.querySelector("input")!;
+              const Folder = input.value.trim();
+              if (
+                !Folder ||
+                /^[.@]|\.$|^metube(?:\.|$)|[\\/:*?"<>|]/i.test(Folder) ||
+                new TextEncoder().encode(Folder).length > 100
+              ) {
+                e.preventDefault();
+                input.setCustomValidity("Enter a short folder name without paths or reserved characters.");
+                input.reportValidity();
+                return;
+              }
+              setSettings({ ...downloadSettings, Folder });
+            }}
+          >
+            <h3 id="folder-title">New folder</h3>
+            <label>
+              Folder name
+              <input
+                name="folder"
+                required
+                maxLength={100}
+                placeholder="e.g. Concerts"
+                onInput={(e) => e.currentTarget.setCustomValidity("")}
+              />
+            </label>
+            <small>Stash creates the folder when it saves the first file.</small>
+            <div>
+              <button type="button" onClick={() => folderDialog.current?.close()}>
+                Cancel
+              </button>
+              <button className="primary" type="submit">Use folder</button>
+            </div>
+          </form>
+        </dialog>
         <dialog ref={cancelAllDialog} aria-labelledby="cancel-all-title">
           <form method="dialog">
             <h2 id="cancel-all-title">Cancel all unfinished downloads?</h2>
@@ -2272,7 +2391,7 @@ export default function App() {
               <button>Cancel</button>
               <button
                 className="remove"
-                onClick={() => selected && act("files/" + selected.ID)}
+                onClick={() => selected && act(fileURL(selected.ID))}
               >
                 Delete file
               </button>

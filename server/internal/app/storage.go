@@ -1,7 +1,9 @@
 package app
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,14 +13,48 @@ import (
 
 var db *sql.DB
 
+const upsertJob = "INSERT INTO jobs VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data"
+
+func encodeJob(j *Job) ([]byte, error) {
+	j.Updated = time.Now().Unix()
+	return json.Marshal(j)
+}
+
 func writeJob(store interface {
 	Exec(string, ...any) (sql.Result, error)
 }, j *Job) error {
-	j.Updated = time.Now().Unix()
-	b, _ := json.Marshal(j)
-	_, err := store.Exec("INSERT INTO jobs VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", j.ID, b)
+	data, err := encodeJob(j)
+	if err != nil {
+		return err
+	}
+	_, err = store.Exec(upsertJob, j.ID, data)
 	return err
 }
+
+func writeJobs(tx *sql.Tx, batch []*Job) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	if len(batch) == 1 {
+		return writeJob(tx, batch[0])
+	}
+	stmt, err := tx.Prepare(upsertJob)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, j := range batch {
+		data, err := encodeJob(j)
+		if err != nil {
+			return err
+		}
+		if _, err = stmt.Exec(j.ID, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func save(j *Job) {
 	if err := writeJob(db, j); err != nil {
 		panic("cannot persist queue")
@@ -86,10 +122,40 @@ func persistBatch(batch []*Job) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, j := range batch {
-		if err := writeJob(tx, j); err != nil {
-			return err
-		}
+	if err := writeJobs(tx, batch); err != nil {
+		return err
 	}
 	return tx.Commit()
+}
+
+func entryKey(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// Replace private settings atomically with owner-only permissions.
+func writePrivateFile(path string, data []byte) error {
+	name, err := writeTempFile(filepath.Dir(path), ".settings-*", data)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(name)
+	return os.Rename(name, path)
+}
+
+// The caller owns the temporary file after a successful write.
+func writeTempFile(dir, pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }

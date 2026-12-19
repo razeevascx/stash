@@ -1,3 +1,6 @@
+import { fileURL } from "./library";
+import { isCancellable, isPausable, isRetryable } from "./queue";
+import { Download, X } from "lucide-react";
 import type { useBatch } from "./useBatch";
 import { useState } from "react";
 import { post } from "./post";
@@ -19,7 +22,7 @@ export function BatchActions({
   disabled,
 }: Props) {
   const [working, setWorking] = useState(false);
-  const selected = rows.filter((r) => ids?.has(r.ID));
+  const selected = ids ? rows.filter((r) => ids.has(r.ID)) : [];
   const all = rows.length === selected.length;
   const feeds = scope === "Subscriptions";
   const queue = scope === "Queue";
@@ -57,27 +60,26 @@ export function BatchActions({
     );
   }
   if ((!rows.length || (rows.length === 1 && queue)) && !ids) return null;
-  const checkable = (ids ? selected : rows).filter((r) => !r.Disabled);
+  const checkable = feeds
+    ? (ids ? selected : rows).filter((r) => !r.Disabled)
+    : [];
+  const retryable = queue ? selected.filter(isRetryable) : [];
   return (
     <div className="batch-actions">
       {ids && (
         <>
           <span role="status">{selected.length} selected</span>
-          <button
-            disabled={working}
-            onClick={() => setIds(new Set(all ? [] : rows.map((r) => r.ID)))}
-          >
-            {all ? "Deselect all" : "Select all"}
-          </button>
+          {!all && (
+            <button
+              disabled={working}
+              onClick={() => setIds(new Set(rows.map((r) => r.ID)))}
+            >
+              Select all
+            </button>
+          )}
           {queue && (
             <>
-              {action(
-                "Pause",
-                "pause",
-                selected.filter(
-                  (r) => r.Status === "queued" || r.Status === "downloading",
-                ),
-              )}
+              {action("Pause", "pause", selected.filter(isPausable))}
               {action(
                 "Resume",
                 "resume",
@@ -86,24 +88,14 @@ export function BatchActions({
               {action(
                 "Cancel downloads",
                 "cancel",
-                selected.filter(
-                  (r) => !["failed", "cancelled"].includes(r.Status ?? ""),
-                ),
+                selected.filter(isCancellable),
                 "Stop the selected downloads for everyone.",
               )}
-              {action(
-                "Retry",
-                "retry",
-                selected.filter((r) =>
-                  ["failed", "cancelled"].includes(r.Status ?? ""),
-                ),
-              )}
+              {action("Retry", "retry", retryable)}
               {action(
                 "Clear",
                 "clear",
-                selected.filter((r) =>
-                  ["failed", "cancelled"].includes(r.Status ?? ""),
-                ),
+                retryable,
                 "Remove the selected queue entries.",
               )}
             </>
@@ -120,13 +112,14 @@ export function BatchActions({
               onClick={() => {
                 for (const row of selected) {
                   const a = document.createElement("a");
-                  a.href = "files/" + row.ID + "?save";
+                  a.href = fileURL(row.ID, true);
                   a.download = "";
                   a.click();
                 }
+                setIds(undefined);
               }}
             >
-              Save selected
+              <Download size={16} /> Download
             </button>
           )}
         </>
@@ -139,9 +132,12 @@ export function BatchActions({
         )}
       <button
         disabled={working}
+        className={ids ? "exit-selection" : undefined}
+        aria-label={ids ? "Exit selection" : undefined}
+        title={ids ? "Exit selection" : undefined}
         onClick={() => setIds(ids ? undefined : new Set())}
       >
-        {ids ? "Done" : "Select items"}
+        {ids ? <X size={18} /> : "Select items"}
       </button>
     </div>
   );

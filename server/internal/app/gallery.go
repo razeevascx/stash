@@ -12,11 +12,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"stash/internal/outbound"
 )
+
+var photoPath = regexp.MustCompile(`^/@[^/]+/photo/[0-9]+/?$`)
+
+func tiktokPhoto(s string) bool {
+	u, ok := outbound.MediaURL(s)
+	if !ok {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return (host == "tiktok.com" || strings.HasSuffix(host, ".tiktok.com")) && photoPath.MatchString(u.Path)
+}
 
 func pinterestPin(s string) bool {
 	u, ok := outbound.MediaURL(s)
@@ -59,15 +71,11 @@ func galleryCommand(ctx context.Context, cookies bool, args ...string) (*exec.Cm
 		return nil, nil, errors.New("gallery-dl is unavailable. Run bun run setup:gallery and restart Stash.")
 	}
 	base := []string{"--config-ignore", "--no-input", "--no-postprocessors", "--cache-file", ":memory:", "--proxy", "http://" + outbound.ProxyAddr, "-o", "extractor.proxy-env=false", "--http-timeout", "20", "--retries", "2"}
-	cleanup := func() {}
-	if cookies {
-		file, remove, err := cookieCopy()
-		if err != nil {
-			return nil, nil, err
-		}
-		cleanup = remove
-		base = append(base, "--cookies", file)
+	cookieArgs, cleanup, err := cookieArguments(cookies)
+	if err != nil {
+		return nil, cleanup, err
 	}
+	base = append(base, cookieArgs...)
 	cmd := exec.CommandContext(ctx, path, append(base, args...)...)
 	processGroup(cmd)
 	return cmd, cleanup, nil
@@ -77,6 +85,8 @@ const maxGalleryItems = 200
 
 func readGallery(scanner *bufio.Scanner, p *Preview) {
 	seen := map[string]bool{}
+	photoPost := tiktokPhoto(p.parent)
+	var soundtrack playlistItem
 	for scanner.Scan() {
 		var record []json.RawMessage
 		if json.Unmarshal(scanner.Bytes(), &record) != nil || len(record) != 3 || string(record[0]) != "3" {
@@ -87,16 +97,33 @@ func readGallery(scanner *bufio.Scanner, p *Preview) {
 			continue
 		}
 		ext := galleryExtension(link)
-		if ext == "" {
+		if ext == "" && !photoPost {
 			continue
 		}
 		var meta struct {
-			Title, Filename, Category string
-			Images                    map[string]struct{ URL string }
-			ID                        json.RawMessage
-			Board                     struct{ Name string }
+			Title, Filename, Category, Type, Extension string
+			Images                                     map[string]struct{ URL string }
+			ID                                         json.RawMessage
+			Board                                      struct{ Name string }
 		}
 		json.Unmarshal(record[2], &meta)
+		if photoPost && meta.Category == "tiktok" {
+			switch meta.Type {
+			case "audio":
+				// TikTok audio URLs can lack a filename extension. Keep the signed URL server-side.
+				if _, ok := outbound.MediaURL(link); ok && soundtrack.source == "" {
+					soundtrack = playlistItem{Title: "Soundtrack", Format: strings.ToUpper(meta.Extension), Audio: true, source: link}
+				}
+				continue
+			case "image":
+				meta.Filename = fmt.Sprintf("Photo %d", len(p.Items)+1)
+			default:
+				continue
+			}
+		}
+		if ext == "" {
+			continue
+		}
 		var thumbnail string
 		if meta.Category == "pinterest" {
 			thumbnail = meta.Images["474x"].URL
@@ -130,6 +157,9 @@ func readGallery(scanner *bufio.Scanner, p *Preview) {
 		}
 		seen[link] = true
 		p.Items = append(p.Items, playlistItem{Title: clean(meta.Filename), Format: strings.ToUpper(ext[1:]), source: link, thumbnail: thumbnail})
+	}
+	if len(p.Items) > 0 && soundtrack.source != "" && len(p.Items) < maxGalleryItems {
+		p.Items = append(p.Items, soundtrack)
 	}
 }
 
