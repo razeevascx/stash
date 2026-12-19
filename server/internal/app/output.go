@@ -22,7 +22,7 @@ func ariaAvailable() bool {
 		return false
 	}
 	_, binaryErr := exec.LookPath("/usr/bin/aria2c")
-	lib, libErr := os.Stat("/opt/stash/aria-proxy.so")
+	lib, libErr := os.Stat("/opt/stash/media-proxy.so")
 	return binaryErr == nil && libErr == nil && lib.Mode().IsRegular()
 }
 func seconds(s string) (int, error) {

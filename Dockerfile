@@ -15,20 +15,25 @@ COPY server/ ./
 COPY --from=web /app/server/dist ./dist
 RUN go test ./... && go build -o /stash .
 
-COPY deploy/aria-proxy.c ./
-RUN cc -O2 -Wall -Wextra -Werror -fPIC -shared -o /aria-proxy.so aria-proxy.c
+COPY deploy/guard.c deploy/media-proxy.c ./
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev \
+ && cc -O2 -Wall -Wextra -Werror -o /guard guard.c -lseccomp \
+ && cc -O2 -Wall -Wextra -Werror -fPIC -shared -o /media-proxy.so media-proxy.c
 
-FROM python:3.13-slim-bookworm AS runtime
-COPY deploy/gallery-requirements.txt /tmp/gallery-requirements.txt
-ARG YTDLP_VERSION=2026.12.12
-RUN apt-get update && apt-get install -y --no-install-recommends aria2 libseccomp2 ca-certificates && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir -r /tmp/gallery-requirements.txt "yt-dlp==${YTDLP_VERSION}"
+FROM debian:bookworm-slim AS tools
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
+COPY deploy/install-tools.sh /install-tools.sh
+RUN test "$(dpkg --print-architecture)" = amd64 && sh /install-tools.sh /tools
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends aria2 libseccomp2 ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=tools /tools/ /usr/local/
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
 COPY --from=server /stash /usr/local/bin/
-COPY --from=server /aria-proxy.so /opt/stash/aria-proxy.so
+COPY --from=server /guard /media-proxy.so /opt/stash/
 COPY --chmod=755 deploy/aria2c /usr/local/bin/aria2c
-COPY --chmod=755 deploy/yt-dlp /opt/stash/media-tool
 WORKDIR /data
-ENV LISTEN=:8080 STASH_UNIX_PROXY=1 HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+ENV LISTEN=:8080 STASH_UNIX_PROXY=1 HOME=/tmp
 USER 1000:1000
 ENTRYPOINT ["stash"]

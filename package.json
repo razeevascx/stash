@@ -10,6 +10,6 @@
     "build:web": "cd web && bun run build",
     "build:server": "cd server && go build -o stash .",
     "build": "bun run build:web && bun run build:server",
-    "start": "mkdir -p .local/dev && cd .local/dev && PATH=\"$PATH:$PWD/../gallery/bin\" ../../server/stash"
+    "start": "mkdir -p .local/dev && cd .local/dev && PATH=\"$PATH:$PWD/../tools/bin\" ../../server/stash"
   }
 }

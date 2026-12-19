@@ -41,14 +41,14 @@ Stash is a self-hosted media downloader for households. Paste a link, choose wha
 
 ## Getting started
 
-Use Bun, Go 1.27.5 or newer with CGO and a C compiler, FFmpeg and ffprobe. Install yt-dlp and gallery-dl on your PATH or provide Python 3 with venv and pip for setup. From the repository root, run the following commands.
+Use Bun, Go 1.27.5 or newer with CGO and a C compiler, FFmpeg and ffprobe. Install yt-dlp and gallery-dl on PATH. Linux x86-64 setup can fetch both standalone tools with curl, sha256sum and unzip. From the repository root, run the following commands.
 
 ```sh
 bun run setup
 bun run dev
 ```
 
-Setup skips installed downloaders and installs only missing tools into `.local/gallery`. Stash prefers yt-dlp and gallery-dl on PATH, followed by the local setup environment. If a command is missing, Stash tries its module with python3 -I -m. A failed command is never retried through another runtime. Docker runs compatible Python console scripts inside the Unix socket adapter and falls back to bundled modules. Host tools are outside the container.
+Stash runs commands on PATH directly. Linux x86-64 setup installs the pinned pair under `.local/tools` when needed. Existing PATH commands take precedence. There is no Python module fallback. Both official standalone programs bundle their own Python interpreter.
 
 Open http://127.0.0.1:5173/ for frontend hot reload. Vite forwards API, event stream and file requests to Go on port 8080. Restart after Go changes. Local media and state live in `.local/dev`.
 
@@ -91,7 +91,7 @@ Build the Linux image from the repository root with Docker BuildKit.
 docker build --target runtime -t stash:local .
 ```
 
-The [Dockerfile](Dockerfile) uses four stages. The web stage builds the frontend, the server stage embeds it and runs Go tests, and the FFmpeg stage supplies ffmpeg and ffprobe. The final Python runtime includes the downloaders and runs as UID and GID 1000. The Go and Bun build tools stay in their build stages.
+The [Dockerfile](Dockerfile) targets Linux AMD64. The Debian runtime uses checksum-verified standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) and [gallery-dl](https://codeberg.org/mikf/gallery-dl/releases/tag/v1.32.22) executables. Stash runs as UID and GID 1000 without system Python or pip. The native guard installs the Unix-only filter before starting either downloader. Keep /tmp writable and executable for gallery-dl's bundled libraries.
 
 The [image workflow](.github/workflows/image.yml) runs only when triggered manually. In GitHub, open **Actions → Build Stash image → Run workflow** and select a branch. After the tests and runtime checks pass, the workflow publishes a Linux AMD64 image to GitHub Container Registry using the built-in `GITHUB_TOKEN`.
 

@@ -1,19 +1,11 @@
 #!/bin/sh
 set -eu
-
-install_missing() {
-  tool=$1
-  shift
-  if command -v "$tool" >/dev/null 2>&1 || [ -x ".local/gallery/bin/$tool" ]; then
-    return
-  fi
-  if [ ! -x .local/gallery/bin/python ]; then
-    python3 -m venv .local/gallery
-  fi
-  .local/gallery/bin/python -m pip install "$@"
-}
-
-install_missing gallery-dl -r deploy/gallery-requirements.txt
-if [ "${1:-}" != gallery ]; then
-  install_missing yt-dlp "yt-dlp==2026.12.12"
+PATH="$PATH:$PWD/.local/tools/bin"
+if command -v gallery-dl >/dev/null && { [ "${1:-}" = gallery ] || command -v yt-dlp >/dev/null; }; then
+  exit 0
 fi
+if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+  exec sh deploy/install-tools.sh .local/tools
+fi
+echo "Install yt-dlp and gallery-dl on PATH for this platform before running setup." >&2
+exit 1

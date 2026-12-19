@@ -1,4 +1,4 @@
-// Linux socket adapter for aria2c under Stash's Unix-only seccomp policy.
+// Linux socket adapter for standalone downloaders under Stash's Unix-only seccomp policy.
 // Only the configured HTTP proxy endpoint maps to the Go proxy socket.
 #define _GNU_SOURCE
 #include <arpa/inet.h>

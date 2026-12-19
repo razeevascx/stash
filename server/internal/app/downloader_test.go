@@ -12,10 +12,10 @@ func TestDownloaderSelection(t *testing.T) {
 	t.Setenv("PATH", bin)
 	t.Setenv("STASH_UNIX_PROXY", "")
 	must(t, os.WriteFile(filepath.Join(bin, "python3"), []byte("#!/bin/sh\nexit 0\n"), 0700))
-	for name, module := range map[string]string{"yt-dlp": "yt_dlp", "gallery-dl": "gallery_dl"} {
+	for _, name := range []string{"yt-dlp", "gallery-dl"} {
 		cmd := downloader(t.Context(), name, "--version")
-		if !slices.Equal(cmd.Args, []string{"python3", "-I", "-m", module, "--version"}) {
-			t.Fatal(cmd.Args)
+		if cmd.Err == nil || cmd.Path != name {
+			t.Fatal("missing tool should fail without a module fallback", cmd.Args)
 		}
 		path := filepath.Join(bin, name)
 		must(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 9\n"), 0700))
@@ -25,7 +25,7 @@ func TestDownloaderSelection(t *testing.T) {
 		}
 	}
 	t.Setenv("STASH_UNIX_PROXY", "1")
-	if cmd := downloader(t.Context(), "yt-dlp", "--version"); cmd.Path != "/opt/stash/media-tool" || cmd.Args[1] != "yt-dlp" {
+	if cmd := downloader(t.Context(), "yt-dlp", "--version"); cmd.Path != "/opt/stash/guard" || cmd.Args[1] != "yt-dlp" {
 		t.Fatal(cmd.Args)
 	}
 }
