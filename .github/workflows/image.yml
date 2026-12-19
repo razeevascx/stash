@@ -39,6 +39,17 @@ jobs:
             ffprobe -version
           '
 
+      - name: Check downloader bytecode in the read-only image
+        run: |
+          docker run --rm -i --network none --read-only --entrypoint python3 stash:local - <<'PYTHON'
+          import inspect, pathlib, sys, typing
+          import gallery_dl, yt_dlp
+
+          assert sys.dont_write_bytecode
+          for module in (typing, inspect, yt_dlp, gallery_dl):
+              assert pathlib.Path(module.__cached__).is_file(), module.__name__
+          PYTHON
+
       - name: Verify installed downloaders and aria2c offline
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/smoke" deploy/smoke.go

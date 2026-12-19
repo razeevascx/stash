@@ -307,8 +307,8 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery,
 
 	}
 	if p.Playlist == "" {
-		p.direct = !cookies && password == "" && info.directMP4(s)
-		if p.direct {
+		if !cookies && password == "" && info.anonymousMP4(s) {
+			p.direct = info.directMP4(s)
 			p.genericUntil = time.Now().Add(time.Minute)
 		}
 		p.HasThumbnail = info.Thumbnail != ""
@@ -535,7 +535,8 @@ func download(ctx context.Context, j *Job) {
 		delete(running, j.ID)
 		signal()
 	}()
-	if err := os.Mkdir(dir, 0700); os.IsExist(err) {
+	mkdirErr := os.Mkdir(dir, 0700)
+	if os.IsExist(mkdirErr) {
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 			return
 		}
@@ -555,13 +556,24 @@ func download(ctx context.Context, j *Job) {
 				}
 			}
 		}
-	} else if err != nil {
+	} else if mkdirErr != nil {
 		return
 	}
 	resuming := false
 	var version directVersion
 	var directInput []byte
-	if j.DirectMP4 && j.Mode == "best" && !j.Protected && j.password == "" && !j.Options.Cookies {
+	var name string
+	if mkdirErr == nil {
+		ok, err := j.transferNative(ctx, dir)
+		if err != nil || ctx.Err() != nil {
+			message = "Direct MP4 transfer failed. Retry to inspect the source again."
+			return
+		}
+		if ok {
+			name = "item.mp4"
+		}
+	}
+	if name == "" && j.DirectMP4 && j.Mode == "best" && !j.Protected && j.password == "" && !j.Options.Cookies {
 		var err error
 		version, err = checkCheckpoint(ctx, dir, j.Source)
 		if err != nil {
@@ -571,7 +583,6 @@ func download(ctx context.Context, j *Job) {
 			resuming = true
 		}
 	}
-	var name string
 	if j.Mode == "gallery" {
 		var failure string
 		name, failure = downloadGallery(ctx, j, dir)
@@ -579,7 +590,7 @@ func download(ctx context.Context, j *Job) {
 			message = failure
 			return
 		}
-	} else {
+	} else if name == "" {
 		downloadOptions := j.Options
 		if downloadOptions.CaptionSource == "prefer-auto" {
 			var info sourceInfo

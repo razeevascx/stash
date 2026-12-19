@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,7 +18,13 @@ import (
 
 // A URL extension alone never establishes a reusable media selection.
 func (i sourceInfo) directMP4(source string) bool {
-	if i.Cookies != "" || !i.Direct || i.Extractor != "generic" || i.Type != "" && i.Type != "video" || len(i.Entries) != 0 ||
+	return i.anonymousMP4(source) && i.Cookies == "" && i.Formats[0].Cookies == ""
+}
+
+// A generic extractor may report response cookies even for a public file.
+// Never replay them or use that selection for cached yt-dlp metadata.
+func (i sourceInfo) anonymousMP4(source string) bool {
+	if !i.Direct || i.Extractor != "generic" || i.Type != "" && i.Type != "video" || len(i.Entries) != 0 ||
 		i.URL != source || i.Original != source || i.Webpage != source || strings.ContainsAny(source, "?#") ||
 		len(i.Formats) != 1 || i.Ext != "mp4" || i.Vcodec == "none" {
 		return false
@@ -32,7 +40,7 @@ func (i sourceInfo) directMP4(source string) bool {
 		}
 	}
 	return f.URL == source && f.Ext == "mp4" && (f.Protocol == "http" || f.Protocol == "https") &&
-		strings.HasPrefix(source, f.Protocol+"://") && f.Cookies == "" && len(source) <= 4096
+		strings.HasPrefix(source, f.Protocol+"://") && len(source) <= 4096
 }
 
 func (j *Job) genericOnly(now time.Time) bool {
@@ -41,7 +49,7 @@ func (j *Job) genericOnly(now time.Time) bool {
 	o.Folder = ""
 	o.Prefix = ""
 	o.Rate = ""
-	return o == (DownloadOptions{}) && j.DirectMP4 && now.Before(j.genericUntil) && !j.Protected && j.password == "" && !j.Options.Cookies && j.Mode == "best"
+	return o == (DownloadOptions{}) && now.Before(j.genericUntil) && !j.Protected && j.password == "" && !j.Options.Cookies && j.Mode == "best"
 }
 
 // Store only the fingerprint of a strong validator, never response headers.
@@ -68,8 +76,15 @@ func resourceVersion(ctx context.Context, source string) directVersion {
 		return directVersion{}
 	}
 	defer res.Body.Close()
+	if len(res.Header.Values("Vary")) != 0 || len(res.Header.Values("Set-Cookie")) != 0 {
+		return directVersion{}
+	}
+	return responseVersion(source, res)
+}
+
+func responseVersion(source string, res *http.Response) directVersion {
 	tag := res.Header.Get("ETag")
-	if res.StatusCode != 200 || len(tag) < 3 || tag[0] != '"' || tag[len(tag)-1] != '"' || res.ContentLength <= 0 || res.Header.Get("Vary") != "" || len(res.Cookies()) != 0 || res.Header.Get("Content-Type") != "video/mp4" {
+	if res.StatusCode != 200 || len(tag) < 3 || tag[0] != '"' || tag[len(tag)-1] != '"' || res.ContentLength <= 0 || res.Header.Get("Content-Encoding") != "" || res.Header.Get("Content-Type") != "video/mp4" {
 		return directVersion{}
 	}
 	return directVersion{entryKey(fmt.Sprintf("%s\n%s\n%d", source, tag, res.ContentLength)), res.ContentLength}
@@ -113,7 +128,7 @@ func checkCheckpoint(ctx context.Context, dir, source string) (directVersion, er
 // Reconstruct only the verified selection. Feed it via stdin so an extractor
 // response, cookies and request headers never become a job or a staging file.
 func (j *Job) directInput(v directVersion, now time.Time) []byte {
-	if v.key == "" || !j.genericOnly(now) {
+	if !j.DirectMP4 || v.key == "" || !j.genericOnly(now) {
 		return nil
 	}
 	protocol, _, _ := strings.Cut(j.Source, ":")
@@ -136,5 +151,124 @@ func (v directVersion) matches(path string) bool {
 		return false
 	}
 	header, err := io.ReadAll(io.LimitReader(file, 512))
-	return err == nil && http.DetectContentType(header) == "video/mp4"
+	return err == nil && mp4Header(header)
+}
+
+// Some ISO Base Media files declare AVC compatibility without an mp4*
+// brand. Check only aligned brands inside the declared file-type box.
+func mp4Header(header []byte) bool {
+	if http.DetectContentType(header) == "video/mp4" {
+		return true
+	}
+	if len(header) < 20 || string(header[4:12]) != "ftypisom" {
+		return false
+	}
+	size := int(binary.BigEndian.Uint32(header[:4]))
+	if size > len(header) || size%4 != 0 {
+		return false
+	}
+	for pos := 16; pos < size; pos += 4 {
+		if string(header[pos:pos+4]) == "avc1" {
+			return true
+		}
+	}
+	return false
+}
+
+// transferNative is only called with a newly created staging directory. A
+// single response supplies both the bytes and the validator. Existing partial
+// downloads always go through checkCheckpoint and the normal resume path.
+func (j *Job) transferNative(ctx context.Context, dir string) (bool, error) {
+	if j.Options.Downloader != "native" || j.Options.Rate != "" || !j.genericOnly(time.Now()) || !outbound.ValidURL(ctx, j.Source) {
+		return false, nil
+	}
+	transferCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(transferCtx, http.MethodGet, j.Source, nil)
+	if err != nil {
+		return false, nil
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	res, err := outbound.Transport.RoundTrip(req) // Never follow redirects.
+	if err != nil {
+		return false, nil
+	}
+	defer res.Body.Close()
+	// Encoding negotiation is safe for this one identity response, but
+	// never retain a checkpoint for a varying representation.
+	vary := res.Header.Values("Vary")
+	if len(vary) > 1 || len(vary) == 1 && !strings.EqualFold(vary[0], "accept-encoding") {
+		return false, nil
+	}
+	v := responseVersion(j.Source, res)
+	if v.key == "" || res.Header.Get("Content-Range") != "" {
+		return false, nil
+	}
+	// Bound stalled reads without imposing a total duration on large files.
+	timer := time.AfterFunc(30*time.Second, cancel)
+	defer timer.Stop()
+	body := bufio.NewReader(res.Body)
+	header, err := body.Peek(int(min(v.size, 512)))
+	if transferCtx.Err() != nil {
+		return false, transferCtx.Err()
+	}
+	if err != nil || !mp4Header(header) {
+		return false, nil
+	}
+	dst := filepath.Join(dir, "item.mp4")
+	part := dst + ".tmp"
+	if j.DirectMP4 && len(vary) == 0 && len(res.Header.Values("Set-Cookie")) == 0 {
+		part = dst + ".part"
+		if err := writePrivateFile(filepath.Join(dir, ".version"), []byte(v.key)); err != nil {
+			return false, err
+		}
+	}
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return false, err
+	}
+	start := time.Now()
+	last := start
+	buf := make([]byte, 128<<10)
+	var done int64
+	for {
+		n, readErr := body.Read(buf)
+		if transferCtx.Err() != nil {
+			err = transferCtx.Err()
+			break
+		}
+		if n > 0 {
+			timer.Reset(30 * time.Second)
+			if _, err = f.Write(buf[:n]); err != nil {
+				f.Close()
+				return false, err
+			}
+			done += int64(n)
+			if time.Since(last) >= 200*time.Millisecond || done == v.size {
+				last = time.Now()
+				mu.Lock()
+				j.Done, j.Size = float64(done), float64(v.size)
+				j.Speed = j.Done / last.Sub(start).Seconds()
+				j.ETA = (j.Size - j.Done) / j.Speed
+				mu.Unlock()
+			}
+		}
+		if readErr != nil {
+			err = readErr
+			break
+		}
+	}
+	if closeErr := f.Close(); closeErr != nil {
+		return false, closeErr
+	}
+	if err != io.EOF {
+		return false, err
+	}
+	if done != v.size {
+		return false, io.ErrUnexpectedEOF
+	}
+	if err := os.Rename(part, dst); err != nil {
+		return false, err
+	}
+	return true, nil
 }

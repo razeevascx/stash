@@ -34,7 +34,8 @@ COPY --from=tools /tools/ /usr/local/
 FROM python:3.13-slim-bookworm AS installed
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN python3 -m pip install --no-cache-dir --disable-pip-version-check \
-    "yt-dlp==2026.12.12" "gallery-dl==1.32.22"
+    "yt-dlp==2026.12.12" "gallery-dl==1.32.22" \
+ && python3 -m compileall -q --invalidation-mode timestamp /usr/local/lib/python3.13
 
 FROM ${DOWNLOADER_RUNTIME} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends aria2 libseccomp2 ca-certificates \

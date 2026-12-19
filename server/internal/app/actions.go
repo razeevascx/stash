@@ -102,8 +102,8 @@ func action(w http.ResponseWriter, r *http.Request) {
 		art = p.art
 		next = newJob(time.Now(), 0, a.URL, p.Title, a.Mode, a.Options)
 		next.password, next.Protected = a.Password, p.protected
-		if p.direct && a.Mode == "best" {
-			next.DirectMP4 = true
+		if a.Mode == "best" {
+			next.DirectMP4 = p.direct
 			next.genericUntil = p.genericUntil
 		}
 	} else {

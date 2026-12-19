@@ -114,3 +114,103 @@ func TestResumeVersion(t *testing.T) {
 		t.Fatal("cancelled verification succeeded")
 	}
 }
+
+func TestAnonymousTransfer(t *testing.T) {
+	original := outbound.Transport
+	defer func() { outbound.Transport = original }()
+	outbound.Transport = new(http.Transport)
+	const clip = "\x00\x00\x00\x14ftypisom\x00\x00\x00\x00mp42"
+	var scenario string
+	var calls int
+	var cancel context.CancelFunc
+	outbound.Transport.RegisterProtocol("http", imageTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != "GET" || r.Header.Get("Accept-Encoding") != "identity" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+			t.Fatal("unexpected request")
+		}
+		w := httptest.NewRecorder()
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Length", "20")
+		data := clip
+		switch scenario {
+		case "cookie":
+			w.Header().Add("Set-Cookie", "session=test")
+		case "vary":
+			w.Header().Set("Vary", "Accept-Encoding")
+		case "private":
+			w.Header().Set("Vary", "Cookie")
+		case "redirect":
+			w.Header().Set("Location", "http://127.0.0.1/")
+			w.WriteHeader(302)
+		case "changed":
+			w.Header().Set("ETag", `W/"v1"`)
+		case "short-body":
+			w.Header().Set("Content-Length", "1024")
+			data += string(make([]byte, 512))
+		case "truncated":
+			data = clip[:16]
+		case "invalid":
+			data = "01234567890123456789"
+		case "cancel":
+			cancel()
+		}
+		w.Write([]byte(data))
+		return w.Result(), nil
+	}))
+	j := Job{Mode: "best", Source: "http://8.8.8.8/test.mp4", genericUntil: time.Now().Add(time.Minute), Options: DownloadOptions{Downloader: "native"}}
+	if j.directInput(directVersion{key: "abc"}, time.Now()) != nil {
+		t.Fatal("anonymous selection reused in yt-dlp")
+	}
+	for _, change := range []func(*Job){
+		func(j *Job) { j.Options.Downloader = "aria2c" }, func(j *Job) { j.Options.Downloader = "" }, func(j *Job) { j.Options.Rate = "2M" },
+		func(j *Job) { j.Options.Cookies = true }, func(j *Job) { j.password = "test" }, func(j *Job) { j.Mode = "audio" },
+		func(j *Job) { j.Source = "http://127.0.0.1/private" }, func(j *Job) { j.genericUntil = time.Time{} },
+	} {
+		x := j
+		change(&x)
+		if ok, err := x.transferNative(t.Context(), t.TempDir()); ok || err != nil || calls != 0 {
+			t.Fatal("ineligible job transferred")
+		}
+	}
+	for _, scenario = range []string{"anonymous", "stable", "cookie", "vary", "redirect", "private", "changed", "short-body", "truncated", "invalid", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			cancel = stop
+			j.DirectMP4 = scenario != "anonymous"
+			calls = 0
+			ok, err := j.transferNative(ctx, dir)
+			want := scenario == "stable" || scenario == "anonymous" || scenario == "cookie" || scenario == "vary"
+			failed := scenario == "cancel" || scenario == "short-body"
+			if ok != want || calls != 1 || (err != nil) != failed {
+				t.Fatalf("ok=%t requests=%d err=%v", ok, calls, err)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "item.mp4"))
+			if want {
+				if err != nil || string(b) != clip || j.Done != 20 {
+					t.Fatal("wrong output")
+				}
+				_, err = os.Stat(filepath.Join(dir, ".version"))
+				if (err == nil) != (scenario == "stable") {
+					t.Fatal("unsafe checkpoint")
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatal("unexpected output")
+			}
+		})
+	}
+}
+
+func TestISOAVCHeader(t *testing.T) {
+	const fixture = "\x00\x00\x00\x18ftypisom\x00\x00\x00\x01isomavc1"
+	if !mp4Header([]byte(fixture)) {
+		t.Fatal("missing ISO AVC video")
+	}
+	for _, bad := range []string{fixture[:23], fixture[:20] + "avif", "\x00\x00\x00\x14" + fixture[4:], "\x00\x00\x00\x17" + fixture[4:]} {
+		if mp4Header([]byte(bad)) {
+			t.Fatal("accepted invalid or unrelated box")
+		}
+	}
+}
