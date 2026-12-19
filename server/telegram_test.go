@@ -113,7 +113,7 @@ esac
 	}
 	must(t, os.WriteFile("media/large", nil, 0600))
 	must(t, os.Truncate("media/large", telegramLimit+1))
-	if !strings.Contains(sendDocument(ctx, bot.config, 9, "large"), "50 MB") {
+	if !strings.Contains(sendDocument(ctx, bot.config, "large"), "50 MB") {
 		t.Error("missing size warning")
 	}
 	if request("POST", "/api/telegram", `{"action":"disconnect"}`).Code != 200 || ctx.Err() == nil {
