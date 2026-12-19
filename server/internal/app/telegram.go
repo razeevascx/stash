@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"stash/internal/outbound"
 )
 
 const telegramPath = "state/telegram.json"
@@ -80,7 +82,7 @@ type telegramBot struct {
 var botMu sync.Mutex
 var bot *telegramBot
 var tokenPattern = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]{20,200}$`)
-var telegramClient = &http.Client{Transport: transport, Timeout: 3 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var telegramClient = &http.Client{Transport: outbound.Transport, Timeout: 3 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func storeBot(c botConfig) bool {
 	f, err := os.CreateTemp("state", ".telegram-*")
@@ -299,7 +301,7 @@ func (b *telegramBot) receive(u telegramUpdate) {
 	}
 	msg := "Send one public video, audio or image link. Files over 50 MB stay in your Stash library."
 	if !pairing {
-		if _, ok := mediaURL(text); ok {
+		if _, ok := outbound.MediaURL(text); ok {
 			// Send the loading message first so the job can never finish before its ID is known.
 			reply := telegramReply{Session: c.Session, Message: m.ID, Loading: telegramSend(b.ctx, c, m.ID, loadingText)}
 			p, problem := inspectSource(b.ctx, text, "", false, false)
@@ -333,7 +335,7 @@ func queueTelegram(ctx context.Context, link string, p Preview, reply telegramRe
 			if len(entries) == maxBatch {
 				break
 			}
-			if item.source != "" && validURL(ctx, item.source) {
+			if item.source != "" && outbound.ValidURL(ctx, item.source) {
 				entries = append(entries, entry{item.source, item.Title})
 			}
 		}
@@ -504,17 +506,17 @@ func sendDocument(ctx context.Context, c botConfig, id int64, name string) strin
 	case ".mp3", ".m4a":
 		method, field = "sendAudio", "audio"
 	}
-	if uploadFile(ctx, c, method, field, name, f, info.Size()) {
+	if uploadFile(ctx, c, id, method, field, name, f, info.Size()) {
 		return ""
 	}
 	// Telegram can reject media (odd dimensions, codec): fall back to a plain file.
-	if method != "sendDocument" && uploadFile(ctx, c, "sendDocument", "document", name, f, info.Size()) {
+	if method != "sendDocument" && uploadFile(ctx, c, id, "sendDocument", "document", name, f, info.Size()) {
 		return ""
 	}
 	return failed
 }
 
-func uploadFile(ctx context.Context, c botConfig, method, field, name string, f *os.File, size int64) bool {
+func uploadFile(ctx context.Context, c botConfig, id int64, method, field, name string, f *os.File, size int64) bool {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false
 	}
@@ -522,6 +524,10 @@ func uploadFile(ctx context.Context, c botConfig, method, field, name string, f 
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	w.WriteField("chat_id", strconv.FormatInt(c.Chat, 10))
+	reply, err := json.Marshal(replyParams(id))
+	if err != nil || w.WriteField("reply_parameters", string(reply)) != nil {
+		return false
+	}
 	if method == "sendVideo" {
 		w.WriteField("supports_streaming", "true")
 	}

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"stash/internal/outbound"
 )
 
 // A flat extraction supplies page links, not the formats of each video.
@@ -45,7 +47,7 @@ func playlistPreview(parent string, p *Preview, entries []rawEntry) bool {
 		if entry.Type == "url" || entry.Type == "url_transparent" || source == "" || source == parent {
 			source = entry.URL
 		}
-		_, ok := mediaURL(source)
+		_, ok := outbound.MediaURL(source)
 		item := playlistItem{MembersOnly: entry.Availability == "subscriber_only" || entry.Availability == "premium_only", Title: clean(entry.Title), Duration: entry.Duration}
 		if entry.Title == "" {
 			item.Title = "Untitled video"
@@ -114,13 +116,13 @@ func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indice
 	defer cancel()
 	checked := map[string]bool{}
 	for i := range selected {
-		u, ok := mediaURL(p.Items[i].source)
+		u, ok := outbound.MediaURL(p.Items[i].source)
 		if !ok {
-			fail(denied)
+			fail(outbound.Denied)
 			return
 		}
 		if !checked[u.Hostname()] {
-			if _, err := resolve(ctx, u.Hostname()); err != nil {
+			if _, err := outbound.Resolve(ctx, u.Hostname()); err != nil {
 				fail("A selected item has an unreachable or non-public address.")
 				return
 			}

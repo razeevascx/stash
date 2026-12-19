@@ -1,0 +1,153 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+)
+
+const media = "media"
+const stage = "media/.stash"
+const low = "Low disk space. Delete files to free space before downloading."
+
+type Job struct {
+	Telegram                             *telegramReply `json:",omitempty"`
+	password                             string
+	Protected                            bool
+	Options                              DownloadOptions
+	Cover                                bool
+	ID, Title, Mode, Status, Error, File string
+	Created, Updated, Submitted          int64
+	Size, Done, Speed, ETA               float64
+	Source                               string `json:",omitempty"`
+}
+
+var mu sync.Mutex
+var jobs []*Job
+var running = map[string]context.CancelFunc{}
+var reserve int64
+var workers int
+var wake = make(chan struct{}, 1)
+
+func signal() {
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func free() int64 {
+	var s syscall.Statfs_t
+	if syscall.Statfs(media, &s) != nil {
+		return -1
+	}
+	return int64(s.Bavail) * int64(s.Bsize)
+}
+
+func staged(j *Job) os.FileInfo {
+	f, _ := os.Stat(filepath.Join(stage, j.ID, "item"+filepath.Ext(j.File)))
+	return f
+}
+func schedule() {
+	for range wake {
+		startPending(download)
+	}
+}
+func startPending(start func(context.Context, *Job)) {
+	mu.Lock()
+	for _, j := range jobs {
+		if len(running) >= workers {
+			break
+		}
+		if j.Status != "queued" {
+			continue
+		}
+		if free() < reserve {
+			j.Status = "failed"
+			j.Error = low
+			notifyTelegram(j)
+			os.RemoveAll(filepath.Join(stage, j.ID))
+			save(j)
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		running[j.ID] = cancel
+		j.Status = "downloading"
+		save(j)
+		go start(ctx, j)
+	}
+	mu.Unlock()
+}
+
+// Called under mu. Commit all state changes before releasing worker slots,
+// so the scheduler cannot start a waiting job halfway through a bulk action.
+func controlJobs(op, id string, all bool) error {
+	if op == "resume" && free() < reserve {
+		return errors.New(low)
+	}
+	var original, changes []*Job
+	for _, j := range jobs {
+		if !all && j.ID != id {
+			continue
+		}
+		next := *j
+		switch op {
+		case "pause":
+			switch j.Status {
+			case "queued":
+				next.Status = "paused"
+			case "downloading":
+				next.Status = "pausing"
+			default:
+				continue
+			}
+			next.Speed = 0
+			next.ETA = 0
+		case "resume":
+			if j.Status != "paused" {
+				continue
+			}
+			next.Status = "queued"
+		case "cancel":
+			switch j.Status {
+			case "queued", "paused":
+				next.Status = "cancelled"
+			case "downloading", "pausing", "processing":
+				next.Status = "cancelling"
+			default:
+				continue
+			}
+		default:
+			return errors.New("Invalid queue action.")
+		}
+		original = append(original, j)
+		changes = append(changes, &next)
+	}
+	if len(changes) == 0 {
+		return errors.New("No eligible downloads. The queue has changed.")
+	}
+	if err := persistBatch(changes); err != nil {
+		return errors.New("Could not update the queue. Check storage and retry.")
+	}
+	for i, j := range original {
+		next := changes[i]
+		j.Status, j.Updated = next.Status, next.Updated
+		j.Speed, j.ETA = next.Speed, next.ETA
+		switch j.Status {
+		case "pausing", "cancelling":
+			if stop := running[j.ID]; stop != nil {
+				stop()
+			}
+		case "cancelled":
+			notifyTelegram(j)
+			os.RemoveAll(filepath.Join(stage, j.ID))
+		}
+	}
+	if op == "resume" {
+		signal()
+	}
+	return nil
+}

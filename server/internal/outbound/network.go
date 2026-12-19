@@ -1,4 +1,4 @@
-package main
+package outbound
 
 import (
 	"context"
@@ -14,10 +14,10 @@ import (
 	"time"
 )
 
-const proxyAddr = "127.0.0.1:18493"
-const denied = "Use a public HTTP or HTTPS media link."
+const ProxyAddr = "127.0.0.1:18493"
+const Denied = "Use a public HTTP or HTTPS media link."
 
-var blocked = errors.New(denied)
+var ErrBlocked = errors.New(Denied)
 
 func public(ip netip.Addr) bool {
 	if !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
@@ -30,46 +30,46 @@ func public(ip netip.Addr) bool {
 	}
 	return true
 }
-func resolve(ctx context.Context, host string) (string, error) {
+func Resolve(ctx context.Context, host string) (string, error) {
 	ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
 	if e != nil || len(ips) == 0 {
-		return "", blocked
+		return "", ErrBlocked
 	}
 	for _, ip := range ips {
 		if !public(ip.Unmap()) {
-			return "", blocked
+			return "", ErrBlocked
 		}
 	}
 	return ips[0].Unmap().String(), nil
 }
-func mediaURL(s string) (*url.URL, bool) {
+func MediaURL(s string) (*url.URL, bool) {
 	u, e := url.Parse(s)
 	if e != nil || u.User != nil || u.Hostname() == "" || strings.ContainsAny(s, "\r\n\\") || !(u.Scheme == "http" && (u.Port() == "" || u.Port() == "80") || u.Scheme == "https" && (u.Port() == "" || u.Port() == "443")) {
 		return nil, false
 	}
 	return u, true
 }
-func validURL(ctx context.Context, s string) bool {
-	u, ok := mediaURL(s)
+func ValidURL(ctx context.Context, s string) bool {
+	u, ok := MediaURL(s)
 	if !ok {
 		return false
 	}
-	_, e := resolve(ctx, u.Hostname())
+	_, e := Resolve(ctx, u.Hostname())
 	return e == nil
 }
 func dial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, e := net.SplitHostPort(address)
 	if e != nil || port != "80" && port != "443" {
-		return nil, blocked
+		return nil, ErrBlocked
 	}
-	ip, e := resolve(ctx, host)
+	ip, e := Resolve(ctx, host)
 	if e != nil {
 		return nil, e
 	}
 	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort(ip, port))
 }
 
-var transport = &http.Transport{DialContext: dial, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
+var Transport = &http.Transport{DialContext: dial, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
 
 func proxy(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "CONNECT" {
@@ -96,7 +96,7 @@ func proxy(w http.ResponseWriter, r *http.Request) {
 	r.RequestURI = ""
 	r.Header.Del("Proxy-Authorization")
 	r.Header.Del("Proxy-Connection")
-	res, e := transport.RoundTrip(r)
+	res, e := Transport.RoundTrip(r)
 	if e != nil {
 		w.WriteHeader(502)
 		return
@@ -108,8 +108,8 @@ func proxy(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(res.StatusCode)
 	io.Copy(w, res.Body)
 }
-func startProxy() {
-	network, address := "tcp4", proxyAddr
+func StartProxy() {
+	network, address := "tcp4", ProxyAddr
 	if os.Getenv("STASH_UNIX_PROXY") == "1" {
 		network, address = "unix", "/tmp/stash.sock"
 		os.Remove(address)

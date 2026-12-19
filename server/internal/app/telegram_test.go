@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -43,8 +43,8 @@ esac
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Chat != 42 {
 				t.Error("unexpected recipient")
 			}
-		case "sendDocument":
-			f, _, err := r.FormFile("document")
+		case "sendVideo":
+			f, _, err := r.FormFile("video")
 			if err != nil {
 				t.Error("missing file")
 				uploaded <- false
@@ -113,7 +113,7 @@ esac
 	}
 	must(t, os.WriteFile("media/large", nil, 0600))
 	must(t, os.Truncate("media/large", telegramLimit+1))
-	if !strings.Contains(sendDocument(ctx, bot.config, "large"), "50 MB") {
+	if !strings.Contains(sendDocument(ctx, bot.config, u.Message.ID, "large"), "50 MB") {
 		t.Error("missing size warning")
 	}
 	if request("POST", "/api/telegram", `{"action":"disconnect"}`).Code != 200 || ctx.Err() == nil {

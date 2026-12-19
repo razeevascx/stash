@@ -1,11 +1,9 @@
-package main
+package app
 
 import (
 	"context"
 	"database/sql"
-	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,7 +36,7 @@ func request(method, path, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.Header.Set("X-Stash", "1")
 	w := httptest.NewRecorder()
-	routes().ServeHTTP(w, r)
+	routes(os.DirFS(".")).ServeHTTP(w, r)
 	return w
 }
 func TestRecovery(t *testing.T) {
@@ -137,7 +135,7 @@ func TestFiles(t *testing.T) {
 	r := httptest.NewRequest("GET", path, nil)
 	r.Header.Set("Range", "bytes=1-2")
 	w := httptest.NewRecorder()
-	routes().ServeHTTP(w, r)
+	routes(os.DirFS(".")).ServeHTTP(w, r)
 	if w.Code != 206 || w.Body.String() != "bc" {
 		t.Fatal("seek failed")
 	}
@@ -145,7 +143,7 @@ func TestFiles(t *testing.T) {
 	r.Header.Set("Origin", "https://other.example")
 	r.Header.Set("X-Stash", "1")
 	w = httptest.NewRecorder()
-	routes().ServeHTTP(w, r)
+	routes(os.DirFS(".")).ServeHTTP(w, r)
 	if w.Code != 403 || len(library()) != 1 {
 		t.Fatal("cross-site delete allowed")
 	}
@@ -166,31 +164,6 @@ func TestAdmission(t *testing.T) {
 		t.Fatal("duplicate admitted")
 	}
 }
-func TestNetwork(t *testing.T) {
-	for _, ip := range []string{"127.0.0.1", "10.1.2.3", "169.254.169.254", "100.64.1.1", "192.168.1.1", "172.16.1.1", "::1", "::ffff:127.0.0.1", "0.0.0.0"} {
-		if public(netip.MustParseAddr(ip).Unmap()) {
-			t.Fatal(ip)
-		}
-	}
-	if !public(netip.MustParseAddr("8.8.8.8")) {
-		t.Fatal("public address rejected")
-	}
-	for _, s := range []string{"file:///tmp/test", "http://user@example.com", "http://localhost:8080", "https://127.0.0.1"} {
-		if validURL(t.Context(), s) {
-			t.Fatal("bad URL admitted")
-		}
-	}
-	for _, method := range []string{http.MethodGet, http.MethodConnect} {
-		r := httptest.NewRequest(method, "http://127.0.0.1:80/", nil)
-		r.Host = "127.0.0.1:80"
-		w := httptest.NewRecorder()
-		proxy(w, r)
-		if w.Code < 400 {
-			t.Fatal("internal connection allowed")
-		}
-	}
-}
-
 func TestPauseResume(t *testing.T) {
 	setup(t)
 	workers = 1

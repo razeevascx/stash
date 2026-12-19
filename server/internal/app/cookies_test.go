@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"net/http/httptest"
@@ -14,7 +14,7 @@ func TestCookieUpload(t *testing.T) {
 	upload := func(body string) int { return request("POST", "/api/cookies", body).Code }
 	r := httptest.NewRequest("POST", "/api/cookies", strings.NewReader(jar))
 	w := httptest.NewRecorder()
-	routes().ServeHTTP(w, r)
+	routes(os.DirFS(".")).ServeHTTP(w, r)
 	if w.Code != 403 || cookiesConfigured() {
 		t.Fatal("accepted upload without Stash header")
 	}

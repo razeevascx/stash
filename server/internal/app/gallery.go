@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bufio"
@@ -14,10 +14,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"stash/internal/outbound"
 )
 
 func pinterestPin(s string) bool {
-	u, ok := mediaURL(s)
+	u, ok := outbound.MediaURL(s)
 	if !ok {
 		return false
 	}
@@ -26,7 +28,7 @@ func pinterestPin(s string) bool {
 }
 
 func pinterestBoard(s string) bool {
-	u, ok := mediaURL(s)
+	u, ok := outbound.MediaURL(s)
 	if !ok {
 		return false
 	}
@@ -40,7 +42,7 @@ func pinterestBoard(s string) bool {
 }
 
 func galleryExtension(s string) string {
-	u, ok := mediaURL(s)
+	u, ok := outbound.MediaURL(s)
 	if !ok {
 		return ""
 	}
@@ -56,7 +58,7 @@ func galleryCommand(ctx context.Context, cookies bool, args ...string) (*exec.Cm
 	if err != nil {
 		return nil, nil, errors.New("gallery-dl is unavailable. Run bun run setup:gallery and restart Stash.")
 	}
-	base := []string{"--config-ignore", "--no-input", "--no-postprocessors", "--cache-file", ":memory:", "--proxy", "http://" + proxyAddr, "-o", "extractor.proxy-env=false", "--http-timeout", "20", "--retries", "2"}
+	base := []string{"--config-ignore", "--no-input", "--no-postprocessors", "--cache-file", ":memory:", "--proxy", "http://" + outbound.ProxyAddr, "-o", "extractor.proxy-env=false", "--http-timeout", "20", "--retries", "2"}
 	cleanup := func() {}
 	if cookies {
 		file, remove, err := cookieCopy()

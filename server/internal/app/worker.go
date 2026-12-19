@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bufio"
@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"stash/internal/outbound"
 )
 
 type Caption struct {
@@ -115,7 +117,7 @@ func (p Preview) valid(m string) bool {
 	return false
 }
 func tool(ctx context.Context, args ...string) *exec.Cmd {
-	args = append([]string{"--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-playlist", "--proxy", "http://" + proxyAddr, "--socket-timeout", "20", "--retries", "2", "--no-warnings", "--downloader", "native"}, args...)
+	args = append([]string{"--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-playlist", "--proxy", "http://" + outbound.ProxyAddr, "--socket-timeout", "20", "--retries", "2", "--no-warnings", "--downloader", "native"}, args...)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	processGroup(cmd)
 	return cmd
@@ -136,12 +138,12 @@ func thumb(ctx context.Context, s string) string {
 func previewImage(ctx context.Context, s string, limit int64) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	if !validURL(ctx, s) {
+	if !outbound.ValidURL(ctx, s) {
 		return nil
 	}
-	c := http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) > 4 || !validURL(ctx, r.URL.String()) {
-			return blocked
+	c := http.Client{Transport: outbound.Transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) > 4 || !outbound.ValidURL(ctx, r.URL.String()) {
+			return outbound.ErrBlocked
 		}
 		return nil
 	}}
@@ -201,8 +203,8 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery 
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 
-	if !validURL(ctx, s) {
-		return Preview{}, denied
+	if !outbound.ValidURL(ctx, s) {
+		return Preview{}, outbound.Denied
 	}
 	select {
 	case inspection <- true:

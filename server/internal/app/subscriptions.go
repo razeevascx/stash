@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"stash/internal/outbound"
 )
 
 type SubscriptionSettings struct {
@@ -174,7 +176,7 @@ func checkFeed(id string) {
 	var info sourceInfo
 	var p Preview
 	f.Status = "Could not refresh playlist"
-	if validURL(ctx, f.URL) {
+	if outbound.ValidURL(ctx, f.URL) {
 		if msg := readSource(ctx, f.URL, "", f.Options.Cookies, &info); msg != "" {
 			f.Status = msg
 		} else if playlistPreview(f.URL, &p, info.Entries) {
@@ -190,7 +192,7 @@ func checkFeed(id string) {
 		if item.Unavailable || f.Seen[entryKey(item.source)] || f.SkipMembers && item.MembersOnly || !re.MatchString(item.Title) {
 			continue
 		}
-		if !validURL(ctx, item.source) {
+		if !outbound.ValidURL(ctx, item.source) {
 			continue
 		}
 		items = append(items, item)
