@@ -11,7 +11,6 @@ export const defaults = {
   Filter: "",
   SkipMembers: true,
   Preset: "",
-  Downloader: "",
   Cookies: false,
 };
 export type Subscription = {

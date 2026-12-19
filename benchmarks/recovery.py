@@ -73,68 +73,68 @@ with tempfile.TemporaryDirectory() as tmp, open("recovery.csv", "x") as out:
     threading.Thread(target=service.serve_forever, daemon=True).start()
     writer = csv.writer(out)
     writer.writerow(["engine", "scenario", "checkpoint_bytes", "exit", "hash_matches"])
-    for engine in ["native", "aria2c"]:
-        for scenario in ["resume", "changed", "drop"]:
-            version = 0
-            drop = scenario == "drop"
-            folder = root / (scenario + engine)
-            folder.mkdir()
-            cmd = [
-                "yt-dlp",
-                "--ignore-config",
-                "--no-plugin-dirs",
-                "--no-cache-dir",
-                "--proxy",
-                "",
-                "--continue",
-                "--downloader",
-                engine,
-                "-o",
-                "clip.mp4",
-                "--",
-                f"http://127.0.0.1:{service.server_port}/video.mp4",
-            ]
-            checkpoint = 0
-            if not drop:
-                proc = sp.Popen(
-                    cmd,
-                    cwd=folder,
-                    stdout=sp.DEVNULL,
-                    stderr=sp.DEVNULL,
-                    start_new_session=True,
-                )
-                deadline = time.monotonic() + 10
-                try:
-                    while time.monotonic() < deadline:
-                        checkpoint = sum(
-                            p.stat().st_size for p in folder.glob("*.part")
-                        )
-                        if checkpoint >= 524288:
-                            break
-                        time.sleep(0.01)
-                finally:
-                    if proc.poll() is None:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
-                if checkpoint < 524288:
-                    raise ValueError("no partial file")
-                if scenario == "changed":
-                    version = 1
-            result = sp.run(
+    engine = "native"
+    for scenario in ["resume", "changed", "drop"]:
+        version = 0
+        drop = scenario == "drop"
+        folder = root / (scenario + engine)
+        folder.mkdir()
+        cmd = [
+            "yt-dlp",
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-cache-dir",
+            "--proxy",
+            "",
+            "--continue",
+            "--downloader",
+            engine,
+            "-o",
+            "clip.mp4",
+            "--",
+            f"http://127.0.0.1:{service.server_port}/video.mp4",
+        ]
+        checkpoint = 0
+        if not drop:
+            proc = sp.Popen(
                 cmd,
                 cwd=folder,
                 stdout=sp.DEVNULL,
                 stderr=sp.DEVNULL,
-                timeout=45,
-                check=False,
+                start_new_session=True,
             )
-            final = folder / "clip.mp4"
-            ok = (
-                final.exists()
-                and hashlib.sha256(final.read_bytes()).digest()
-                == hashlib.sha256(payload[version]).digest()
-            )
-            writer.writerow([engine, scenario, checkpoint, result.returncode, ok])
-            out.flush()
+            deadline = time.monotonic() + 10
+            try:
+                while time.monotonic() < deadline:
+                    checkpoint = sum(
+                        p.stat().st_size for p in folder.glob("*.part")
+                    )
+                    if checkpoint >= 524288:
+                        break
+                    time.sleep(0.01)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            if checkpoint < 524288:
+                raise ValueError("no partial file")
+            if scenario == "changed":
+                version = 1
+        result = sp.run(
+            cmd,
+            cwd=folder,
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+            timeout=45,
+            check=False,
+        )
+        final = folder / "clip.mp4"
+        ok = (
+            final.exists()
+            and hashlib.sha256(final.read_bytes()).digest()
+            == hashlib.sha256(payload[version]).digest()
+        )
+        writer.writerow([engine, scenario, checkpoint, result.returncode, ok])
+        out.flush()
     service.shutdown()
     service.server_close()

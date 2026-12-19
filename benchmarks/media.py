@@ -164,8 +164,6 @@ def trial(kind, n, jobs, engine):
                 timeout=240,
                 check=True,
             )
-            if (b"Invoking aria2c downloader" in result.stderr) != (engine == "aria2c"):
-                raise ValueError("engine")
             retries[i] = result.stderr.count(b"Retrying") + result.stdout.count(
                 b"Retrying"
             )
@@ -245,9 +243,6 @@ if __name__ == "__main__":
         "suite", choices=["streams", "direct", "processing", "large", "extraction"]
     )
     parser.add_argument("--rounds", type=int, default=2)
-    parser.add_argument(
-        "--reverse", action="store_true", help="Start with aria2c in round one"
-    )
     parser.add_argument(
         "--go-binary",
         type=Path,
@@ -397,15 +392,6 @@ if __name__ == "__main__":
                     fixture(size)
                     for ranges in [True, False]:
                         for cap in [0, 64 * 1024**2 if size >= 10**9 else 8 * 1024**2]:
-                            for engine in (
-                                ["go"]
-                                if args.go_binary
-                                else (
-                                    ["native", "aria2c"]
-                                    if bool(r % 2) != args.reverse
-                                    else ["aria2c", "native"]
-                                )
-                            ):
-                                trial("MP4", 1, 1, engine)
+                            trial("MP4", 1, 1, "go" if args.go_binary else "native")
         server.shutdown()
         server.server_close()

@@ -75,7 +75,6 @@ type Snapshot = {
     ProcessMS: number;
   };
   cookies?: boolean;
-  aria?: boolean;
   subscriptions?: Subscription[];
   jobs: Job[];
   files: Media[];
@@ -1358,7 +1357,6 @@ export default function App() {
     Limit: Number(settings.Limit),
     Preset: canEmbed ? settings.Preset : "",
     Cookies: useCookies,
-    Downloader: !gallery && data.aria ? settings.Downloader : "",
     Rate: extras.Rate,
     Metadata: canEmbed && extras.Metadata,
     Chapters: canEmbed && extras.Chapters,
@@ -1998,7 +1996,6 @@ export default function App() {
                   playlist={!!preview?.Playlist}
                   cookies={data.cookies}
                   updateCookies={updateCookies}
-                  aria={data.aria}
                   busy={busy || !online}
                   subscribe={() =>
                     act("api/subscribe", {

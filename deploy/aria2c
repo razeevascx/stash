@@ -1,6 +1,0 @@
-#!/bin/sh
-if [ "${STASH_UNIX_PROXY:-}" = 1 ]; then
-    export LD_PRELOAD=/opt/stash/media-proxy.so
-    exec /usr/bin/aria2c --disable-ipv6=true --async-dns=false "$@"
-fi
-exec /usr/bin/aria2c "$@"

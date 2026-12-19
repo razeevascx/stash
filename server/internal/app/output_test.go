@@ -19,7 +19,7 @@ func TestOutputControls(t *testing.T) {
 	if o.outputError("best", 4000) != nil || o.outputError("jpg", 0) == nil || o.outputError("best", 10) == nil {
 		t.Fatal("clip validation")
 	}
-	for _, bad := range []DownloadOptions{{Folder: "../media"}, {Prefix: "bad/name"}, {Preset: "--exec"}, {Start: "2:66"}, {End: "-1"}, {Start: "3:20", End: "2:00"}, {Start: "1", Split: true}, {Sponsor: true, End: "2"}, {Limit: -1}, {Downloader: "sh"}} {
+	for _, bad := range []DownloadOptions{{Folder: "../media"}, {Prefix: "bad/name"}, {Preset: "--exec"}, {Start: "2:66"}, {End: "-1"}, {Start: "3:20", End: "2:00"}, {Start: "1", Split: true}, {Sponsor: true, End: "2"}, {Limit: -1}} {
 		if bad.outputError("best", 0) == nil {
 			t.Fatal("accepted invalid setting", bad)
 		}

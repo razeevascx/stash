@@ -40,7 +40,7 @@ func main() {
 		}
 	})}
 	go proxy.Serve(l)
-	check := func(name string, want []byte, args ...string) []byte {
+	check := func(name string, want []byte, args ...string) {
 		cmd := exec.CommandContext(ctx, "/opt/stash/guard", args...)
 		if name == "direct.mp4" {
 			cmd.Stdin = bytes.NewBufferString(`{"id":"media","title":"media","extractor":"generic","extractor_key":"Generic","url":"http://example.org/test.mp4","webpage_url":"http://example.org/test.mp4","ext":"mp4","protocol":"http","format_id":"mp4","filesize":5120}`)
@@ -54,16 +54,9 @@ func main() {
 			log.Fatalf("%s: invalid output %v", name, err)
 		}
 		fmt.Println(name, "verified")
-		return out
 	}
 	const addr = "http://127.0.0.1:18493"
-	for _, engine := range []string{"native", "http:aria2c"} {
-		name := engine + ".mp4"
-		out := check(name, media, "yt-dlp", "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--verbose", "--proxy", addr, "--downloader", engine, "--downloader-args", "aria2c:--no-conf=true --no-netrc=true --follow-metalink=false --follow-torrent=false", "--retries", "0", "-o", name, "--", "http://example.org/test.mp4")
-		if bytes.Contains(out, []byte("Invoking aria2c downloader")) != (engine == "http:aria2c") {
-			log.Fatal("unexpected downloader")
-		}
-	}
+	check("native.mp4", media, "yt-dlp", "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--proxy", addr, "--retries", "0", "-o", "native.mp4", "--", "http://example.org/test.mp4")
 	check("direct.mp4", media, "yt-dlp", "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--proxy", addr, "--no-simulate", "--load-info-json", "-", "-o", "direct.mp4")
 	check("item.png", image, "gallery-dl", "--config-ignore", "--no-input", "--no-postprocessors", "--cache-file", ":memory:", "--proxy", addr, "-o", "extractor.proxy-env=false", "-o", "extractor.modules=directlink", "--no-mtime", "-D", ".", "-f", "item.png", "--", "http://example.org/test.png")
 	proxy.Close()
@@ -85,10 +78,10 @@ func verifyServer(ctx context.Context) {
 			continue
 		}
 		defer res.Body.Close()
-		var state struct{ Aria bool }
+		var state map[string]json.RawMessage
 		line, err := bufio.NewReader(res.Body).ReadBytes('\n')
-		if err != nil || json.Unmarshal(bytes.TrimPrefix(line, []byte("data: ")), &state) != nil || !state.Aria {
-			log.Fatal("aria2c unavailable")
+		if err != nil || json.Unmarshal(bytes.TrimPrefix(line, []byte("data: ")), &state) != nil || state["jobs"] == nil {
+			log.Fatal("invalid initial state")
 		}
 		return
 	}

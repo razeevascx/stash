@@ -45,7 +45,6 @@ func (i sourceInfo) anonymousMP4(source string) bool {
 
 func (j *Job) genericOnly(now time.Time) bool {
 	o := j.Options
-	o.Downloader = ""
 	o.Folder = ""
 	o.Prefix = ""
 	o.Rate = ""
@@ -108,7 +107,7 @@ func checkCheckpoint(ctx context.Context, dir, source string) (directVersion, er
 		}
 		for _, file := range files {
 			name := file.Name()
-			if strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".aria2") || strings.HasSuffix(name, ".ytdl") {
+			if strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".ytdl") {
 				if err := os.Remove(filepath.Join(dir, name)); err != nil {
 					return directVersion{}, err
 				}
@@ -179,7 +178,7 @@ func mp4Header(header []byte) bool {
 // single response supplies both the bytes and the validator. Existing partial
 // downloads always go through checkCheckpoint and the normal resume path.
 func (j *Job) transferNative(ctx context.Context, dir string) (bool, error) {
-	if j.Options.Downloader != "native" || j.Options.Rate != "" || !j.genericOnly(time.Now()) || !outbound.ValidURL(ctx, j.Source) {
+	if j.Options.Rate != "" || !j.genericOnly(time.Now()) || !outbound.ValidURL(ctx, j.Source) {
 		return false, nil
 	}
 	transferCtx, cancel := context.WithCancel(ctx)

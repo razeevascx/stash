@@ -38,12 +38,11 @@ RUN python3 -m pip install --no-cache-dir --disable-pip-version-check \
  && python3 -m compileall -q --invalidation-mode timestamp /usr/local/lib/python3.13
 
 FROM ${DOWNLOADER_RUNTIME} AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends aria2 libseccomp2 ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
 COPY --from=server /stash /usr/local/bin/
 COPY --from=server /guard /media-proxy.so /opt/stash/
-COPY --chmod=755 deploy/aria2c /usr/local/bin/aria2c
 WORKDIR /data
 ENV LISTEN=:8080 STASH_UNIX_PROXY=1 HOME=/tmp
 USER 1000:1000

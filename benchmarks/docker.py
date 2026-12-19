@@ -48,7 +48,6 @@ def run(i, test, app, engine, workers=4):
     backlog = test == "backlog"
     ids = [0] if test == "soak" else [0] * 8 if backlog else work[test]
     stash = app != "MeTube"
-    aria = engine == "aria2c"
     port = "8080" if stash else "8081"
     row = {
         "pair": i,
@@ -91,23 +90,6 @@ def run(i, test, app, engine, workers=4):
             ]
         else:
             y = {"concurrent_fragment_downloads": 4}
-            if aria:
-                y.update(
-                    external_downloader={
-                        "http": "aria2c",
-                        "https": "aria2c",
-                        "default": "aria2c",
-                    },
-                    external_downloader_args={
-                        "aria2c": [
-                            "--no-conf=true",
-                            "--no-netrc=true",
-                            "--check-certificate=true",
-                            "--follow-metalink=false",
-                            "--follow-torrent=false",
-                        ]
-                    },
-                )
             opts += [
                 "-e",
                 "YTDL_OPTIONS=" + json.dumps(y),
@@ -177,7 +159,7 @@ def run(i, test, app, engine, workers=4):
                 if backlog:
                     source += f"?stash_batch={index}"
                 body = (
-                    {"URL": source, "Mode": "best", "Options": {"Downloader": engine}}
+                    {"URL": source, "Mode": "best"}
                     if stash
                     else {
                         "url": source,
@@ -226,25 +208,10 @@ def run(i, test, app, engine, workers=4):
                 else:
                     prepare(index)()
 
-            seen = set()
             samples = []
-            peak = 0
 
             def collect():
-                nonlocal peak
                 while not stop.is_set():
-                    n = 0
-                    for pid in (cg / "cgroup.procs").read_text().split():
-                        try:
-                            if (
-                                Path("/proc/" + pid + "/comm").read_text().strip()
-                                == "aria2c"
-                            ):
-                                seen.add(pid)
-                                n += 1
-                        except (FileNotFoundError, ProcessLookupError):
-                            pass
-                    peak = max(peak, n)
                     samples.append(mem())
                     stop.wait(0.025)
 
@@ -295,7 +262,7 @@ def run(i, test, app, engine, workers=4):
             row["peak_anon_MiB"], row["peak_working_MiB"] = [
                 round(max(v), 2) for v in zip(*samples)
             ]
-            row.update(aria_pids=len(seen), concurrent_aria=peak, samples=len(samples))
+            row["samples"] = len(samples)
             for f in files:
                 with f.open("rb") as inp:
                     if (
@@ -304,8 +271,6 @@ def run(i, test, app, engine, workers=4):
                     ):
                         raise ValueError("checksum")
                 row["verified"] += 1
-            if bool(seen) != aria:
-                row["error"] = "engine-mismatch"
         except (OSError, ValueError, RuntimeError, sp.SubprocessError, KeyError) as e:
             row["error"] = type(e).__name__
             stop.set()
@@ -408,7 +373,6 @@ def soak(url, media, state, cg, mem):
         body = {
             "URL": "https://media.w3.org/2010/05/" + names[0],
             "Mode": "best",
-            "Options": {"Downloader": "native"},
             "Confirm": True,
         }
         body["Inspection"] = json.loads(post("inspect", body))["Inspection"]
@@ -481,10 +445,8 @@ def summarize(path):
 
 drive = Path.cwd()
 configs = [
-    ("Stash", "aria2c"),
     ("MeTube", "native"),
     ("Stash", "native"),
-    ("MeTube", "aria2c"),
 ]
 columns = [
     "pair",
@@ -499,8 +461,6 @@ columns = [
     "cpu_s",
     "peak_anon_MiB",
     "peak_working_MiB",
-    "aria_pids",
-    "concurrent_aria",
     "samples",
     "verified",
     "error",
@@ -527,7 +487,7 @@ if __name__ == "__main__":
             writer.writeheader()
             for idx, test in enumerate(["gallery", "single", "queue", "large"]):
                 for e, engine in enumerate(
-                    ["gallery-dl"] if test == "gallery" else ["native", "aria2c"]
+                    ["gallery-dl"] if test == "gallery" else ["native"]
                 ):
                     for app in (
                         ["Candidate", "Stash"]
@@ -592,7 +552,7 @@ if __name__ == "__main__":
                 docker("image", "inspect", "--format", "{{.Id}}", image),
                 file=v,
             )
-            for tool in ["yt-dlp", "aria2c", "ffmpeg"]:
+            for tool in ["yt-dlp", "ffmpeg"]:
                 flag = "-version" if tool == "ffmpeg" else "--version"
                 print(
                     tool,
@@ -616,8 +576,8 @@ if __name__ == "__main__":
             w.writeheader()
             for i in range(4):
                 for idx, test in enumerate(work):
-                    for offset in [0, 1, 3, 2]:
-                        app, engine = configs[(i + offset + idx) % 4]
+                    for offset in range(len(configs)):
+                        app, engine = configs[(i + offset + idx) % len(configs)]
 
                         r = run(i + 1, test, app, engine)
                         w.writerow(r)
@@ -628,7 +588,6 @@ if __name__ == "__main__":
                             app,
                             engine,
                             r.get("time_s"),
-                            r.get("aria_pids"),
                             r.get("error", "ok"),
                             flush=True,
                         )

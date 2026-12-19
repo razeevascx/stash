@@ -12,19 +12,6 @@ import (
 	"strings"
 )
 
-func ariaAvailable() bool {
-	path, err := exec.LookPath("aria2c")
-	if err != nil || os.Getenv("STASH_UNIX_PROXY") != "1" {
-		return err == nil
-	}
-	// Only the packaged launcher can route aria2c through the Unix proxy.
-	if path != "/usr/local/bin/aria2c" {
-		return false
-	}
-	_, binaryErr := exec.LookPath("/usr/bin/aria2c")
-	lib, libErr := os.Stat("/opt/stash/media-proxy.so")
-	return binaryErr == nil && libErr == nil && lib.Mode().IsRegular()
-}
 func seconds(s string) (int, error) {
 	if s == "" {
 		return 0, nil
@@ -49,9 +36,6 @@ func validFolder(name string) bool {
 	return name == "" || len(name) <= 100 && name == clean(name) && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "@") && !strings.HasPrefix(lower, "metube.") && lower != "metube" && filepath.Base(name) == name
 }
 func (o DownloadOptions) outputError(mode string, duration float64) error {
-	if o.Downloader != "" && o.Downloader != "native" && (o.Downloader != "aria2c" || !ariaAvailable()) {
-		return errors.New("Downloader unavailable.")
-	}
 	if !validFolder(o.Folder) {
 		return errors.New("Unknown download folder.")
 	}

@@ -362,15 +362,15 @@ func clean(s string) string {
 }
 
 type DownloadOptions struct {
-	Codec, CaptionSource                           string
-	Bitrate                                        int
-	ImageFormat                                    string
-	ImageSize                                      int
-	Folder, Prefix, Start, End, Preset, Downloader string
-	Limit                                          int
-	Paused, Split, Sponsor, Cookies                bool
-	Metadata, Chapters, Artwork                    bool
-	Subtitle, Rate                                 string
+	Codec, CaptionSource               string
+	Bitrate                            int
+	ImageFormat                        string
+	ImageSize                          int
+	Folder, Prefix, Start, End, Preset string
+	Limit                              int
+	Paused, Split, Sponsor, Cookies    bool
+	Metadata, Chapters, Artwork        bool
+	Subtitle, Rate                     string
 }
 
 func (o DownloadOptions) valid(p Preview, mode string) bool {
@@ -386,7 +386,7 @@ func (o DownloadOptions) valid(p Preview, mode string) bool {
 		}
 	}
 	if standalone(mode) || mode == "gallery" {
-		return !o.Metadata && !o.Chapters && !o.Artwork && o.Subtitle == "" && (mode != "gallery" || o.Downloader == "")
+		return !o.Metadata && !o.Chapters && !o.Artwork && o.Subtitle == ""
 	}
 	if o.Artwork && !(strings.HasPrefix(mode, "ios:") || strings.HasPrefix(mode, "mp4:") || strings.HasPrefix(mode, "mkv:") || slices.Contains([]string{"mp3", "m4a", "flac", "opus"}, mode)) {
 		return false
@@ -396,17 +396,14 @@ func (o DownloadOptions) valid(p Preview, mode string) bool {
 	}
 	return true
 }
-func (o DownloadOptions) httpEngine(mode string, aria bool) string {
-	if mode == "gallery" {
-		return "gallery-dl"
+
+// Set parallelism once when launching yt-dlp. Its fragment flag only
+// affects segmented streams. Parallel requests can multiply rate limits.
+func (o DownloadOptions) fragmentCount(mode string, active int) int {
+	if o.Rate != "" || standalone(mode) || mode == "gallery" {
+		return 1
 	}
-	if o.Downloader == "aria2c" || o.Downloader == "native" {
-		return o.Downloader
-	}
-	if aria && !standalone(mode) {
-		return "aria2c"
-	}
-	return "native"
+	return max(1, 4/max(1, active))
 }
 
 func (o DownloadOptions) args(mode string) []string {
@@ -416,9 +413,6 @@ func (o DownloadOptions) args(mode string) []string {
 	}
 	if o.Bitrate != 0 {
 		args = append(args, "--audio-quality", strconv.Itoa(o.Bitrate)+"K")
-	}
-	if o.httpEngine(mode, o.Downloader == "" && ariaAvailable()) == "aria2c" {
-		args = append(args, "--downloader", "http:aria2c", "--downloader-args", "aria2c:--no-conf=true --no-netrc=true --check-certificate=true --follow-metalink=false --follow-torrent=false")
 	}
 	if o.Sponsor {
 		args = append(args, "--sponsorblock-remove", "sponsor")
@@ -545,12 +539,21 @@ func download(ctx context.Context, j *Job) {
 		if err != nil {
 			return
 		}
+		// Older segmented HTTP downloads may have sparse partial files.
+		// Never resume those by byte length after switching engines.
+		for _, entry := range entries {
+			if base, ok := strings.CutSuffix(entry.Name(), ".aria2"); ok && strings.HasSuffix(base, ".part") {
+				if err := os.Remove(filepath.Join(dir, base)); err != nil && !os.IsNotExist(err) {
+					return
+				}
+			}
+		}
 		for _, entry := range entries {
 			name := entry.Name()
 			if !entry.Type().IsRegular() {
 				return
 			}
-			if name != ".version" && !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".ytdl") && !strings.HasSuffix(name, ".aria2") {
+			if name != ".version" && !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".ytdl") {
 				if os.Remove(filepath.Join(dir, name)) != nil {
 					return
 				}
@@ -607,9 +610,11 @@ func download(ctx context.Context, j *Job) {
 			message = "Password expired after restart. Add this link again."
 			return
 		}
-		if j.Options.Downloader == "aria2c" && !ariaAvailable() {
-			message = "aria2c is unavailable on this server."
-			return
+		mu.Lock()
+		active := len(running)
+		mu.Unlock()
+		if n := downloadOptions.fragmentCount(j.Mode, active); n > 1 {
+			args = append(args, "--concurrent-fragments", strconv.Itoa(n))
 		}
 		directInput = j.directInput(version, time.Now())
 		if directInput != nil {

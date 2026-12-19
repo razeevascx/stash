@@ -35,7 +35,7 @@ func TestLocalWorkload(t *testing.T) {
 	if engine == "" {
 		engine = "native"
 	}
-	if engine != "native" && engine != "aria2c" {
+	if engine != "native" {
 		t.Fatal("unknown engine")
 	}
 	must(t, exec.Command("ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "8", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart", "sample.mp4").Run())
@@ -109,7 +109,7 @@ func TestLocalWorkload(t *testing.T) {
 			exerciseSites(t, cpu)
 			return
 		}
-		exerciseResume(t, source, engine, &requests)
+		exerciseResume(t, source, &requests)
 		return
 	}
 	fmt.Printf("workers=%d engine=%s bytes=%d\n", workers, engine, len(source))
@@ -145,7 +145,7 @@ func TestLocalWorkload(t *testing.T) {
 			if mixed {
 				mode = []string{"best", "audio", "mp3", "mkv:best"}[i%4]
 			}
-			group = append(group, newJob(time.Now(), i, link, title, mode, DownloadOptions{Downloader: engine}))
+			group = append(group, newJob(time.Now(), i, link, title, mode, DownloadOptions{}))
 		}
 		mu.Lock()
 		err = enqueueBatch(group)
@@ -233,7 +233,7 @@ func TestLocalWorkload(t *testing.T) {
 	time.Sleep(time.Duration(setting("BENCH_IDLE", 1)) * time.Second)
 	snapshot(count)
 	if os.Getenv("BENCH_RESTART") == "1" {
-		j := newJob(time.Now(), 0, "http://fixture.invalid/next.mp4", "next", "best", DownloadOptions{Downloader: engine})
+		j := newJob(time.Now(), 0, "http://fixture.invalid/next.mp4", "next", "best", DownloadOptions{})
 		jobs = []*Job{j}
 		done := make(chan struct{})
 		start := time.Now()
@@ -255,7 +255,7 @@ func TestLocalWorkload(t *testing.T) {
 
 // Route both yt-dlp and version checks to the same loopback fixture. Use
 // a public literal only for the URL policy check. No request leaves the host.
-func exerciseResume(t *testing.T, source []byte, engine string, requests *atomic.Int64) {
+func exerciseResume(t *testing.T, source []byte, requests *atomic.Int64) {
 	const link = "http://8.8.8.8/test.mp4"
 	p, msg := inspectSource(t.Context(), link, "", false, false, false)
 	if msg != "" || !p.direct {
@@ -263,7 +263,7 @@ func exerciseResume(t *testing.T, source []byte, engine string, requests *atomic
 	}
 	var expired int64
 	for _, scenario := range []string{"changed", "same", "expired", "fresh", "audio"} {
-		job := newJob(time.Now(), 0, link, "fixture", "best", DownloadOptions{Downloader: engine})
+		job := newJob(time.Now(), 0, link, "fixture", "best", DownloadOptions{})
 		job.DirectMP4 = p.direct
 		job.genericUntil = p.genericUntil
 		dir := filepath.Join(stage, job.ID)
@@ -328,7 +328,7 @@ func exerciseResume(t *testing.T, source []byte, engine string, requests *atomic
 	cache[list.Playlist] = list
 	defer delete(cache, list.Playlist)
 	before := requests.Load()
-	body := fmt.Sprintf(`{"ID":"%s","Mode":"best","Options":{"Downloader":"%s"},"Indices":[0,1]}`, list.Playlist, engine)
+	body := fmt.Sprintf(`{"ID":"%s","Mode":"best","Indices":[0,1]}`, list.Playlist)
 	if request("POST", "/api/playlist", body).Code != 200 || len(jobs) != 2 {
 		t.Fatal("batch unavailable")
 	}
@@ -388,7 +388,7 @@ func exerciseSites(t *testing.T, cpu func() float64) {
 				t.Fatal("unexpected resolution")
 			}
 			inspect := time.Since(start)
-			j := newJob(time.Now(), 0, link, "site", mode, DownloadOptions{Downloader: "native"})
+			j := newJob(time.Now(), 0, link, "site", mode, DownloadOptions{})
 			if gallery {
 				j.Source = resolved
 				j.Options = DownloadOptions{}

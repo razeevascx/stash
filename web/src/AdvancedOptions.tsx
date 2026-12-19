@@ -13,7 +13,6 @@ type Props = {
   playlist: boolean;
   cookies?: boolean;
   updateCookies: (file?: File) => void;
-  aria?: boolean;
   busy: boolean;
   subscribe: () => void;
   children: ReactNode;
@@ -35,7 +34,6 @@ export function AdvancedOptions({
   playlist,
   cookies,
   updateCookies,
-  aria,
   busy,
   subscribe,
   children,
@@ -162,34 +160,19 @@ export function AdvancedOptions({
             />
           )}
           {!gallery && (
-            <>
-              <label>
-                <span className="field-label">Video password</span>
-                <input
-                  value={password}
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Optional"
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </label>
-              <Select
-                showLabel
-                label="Downloader"
-                options={aria ? ["", "aria2c", "native"] : ["native"]}
-                value={aria ? v.Downloader : "native"}
-                display={(s) =>
-                  s === "native" ? "Native" : s || "Auto (aria2c)"
-                }
-                onChange={(Downloader) => update({ Downloader })}
+            <label>
+              <span className="field-label">Video password</span>
+              <input
+                value={password}
+                type="password"
+                autoComplete="off"
+                placeholder="Optional"
+                onChange={(e) => setPassword(e.target.value)}
               />
-            </>
+            </label>
           )}
           {children}
         </div>
-        {!gallery && !aria && (
-          <small>aria2c is unavailable on this server.</small>
-        )}
       </section>
       <section>
         <h3>Tools</h3>

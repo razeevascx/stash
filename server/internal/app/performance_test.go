@@ -55,11 +55,11 @@ func TestPerformanceSnapshot(t *testing.T) {
 	running["one"] = nil
 	running["two"] = nil
 	defer func() { jobs = nil; running = map[string]context.CancelFunc{} }()
-	p := performance(now, true)
+	p := performance(now)
 	if p.Active != 2 || p.Workers != 4 || p.Queued != 1 || p.Speed != 42 || p.DownloadMS != downloadTime.Milliseconds()+1000 || p.ProcessMS != processingTime.Milliseconds()+2000 {
 		t.Fatal(p)
 	}
-	if !reflect.DeepEqual(performance(now, true), p) || !slices.Equal(p.Engines, []string{"aria2c"}) {
+	if !reflect.DeepEqual(performance(now), p) || !slices.Equal(p.Engines, []string{"native"}) {
 		t.Fatal("reading metrics changed totals")
 	}
 }
@@ -75,7 +75,7 @@ func BenchmarkPerformance(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				performance(now, true)
+				performance(now)
 			}
 		})
 	}

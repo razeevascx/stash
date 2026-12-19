@@ -38,12 +38,15 @@ type performanceStats struct {
 	Speed                               float64
 }
 
-func performance(now time.Time, aria bool) performanceStats {
+func performance(now time.Time) performanceStats {
 	p := performanceStats{Workers: workers, Active: len(running), Inspecting: len(inspection), InspectMS: inspectionTime.Load()}
 	down, post := downloadTime, processingTime
 	for _, j := range jobs {
 		if j.Status == "queued" || j.Status == "downloading" || j.Status == "processing" {
-			engine := j.Options.httpEngine(j.Mode, aria)
+			engine := "native"
+			if j.Mode == "gallery" {
+				engine = "gallery-dl"
+			}
 			if !slices.Contains(p.Engines, engine) {
 				p.Engines = append(p.Engines, engine)
 			}

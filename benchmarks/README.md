@@ -20,6 +20,8 @@ python3 "$runner" --workers
 
 The runner writes versions.txt, trials.csv, summary.csv and workers.csv. To regenerate a summary, copy a trial CSV to trials.csv in a new directory and run `python3 "$runner" --summary`. Failed rows retain a category, never downloader output. Inspect the error column and failure counts before using results. Timing starts just before inspection or MeTube submission and ends at the expected file sizes. Each file must then match the known SHA-256. Startup to HTTP readiness and idle memory after one second are separate. Working memory is memory.current minus inactive_file. Anonymous memory and working memory are sampled every 25 ms, so short peaks can be missed. The sampler checks aria2c process names against the requested engine. PID counts include short-lived invocations and do not measure connections.
 
+Historical results below include a retired downloader. Current runs use native transfers only.
+
 [Four balanced rounds](results/fedora.csv) covered one Sintel trailer, three simultaneous files and one Bunny movie. All 80 hashes matched across 48 trials. Fedora 45, Intel i3-5005U, Docker 29.10.1, Stash v0.1.2 and MeTube 2026.12.17, both using yt-dlp 2026.12.12. Stash used aria2c 1.36.0 and FFmpeg 7.1.1. MeTube used aria2c 1.37.0 and FFmpeg n8.1.4-42-g989534991c. Public network variation affects these medians.
 
 | Stash workload | Native elapsed | aria2c elapsed | Native CPU | aria2c CPU |
@@ -53,7 +55,7 @@ python3 "$(dirname "$runner")/startup.py" "$candidate"
 
 ## Controlled host measurements
 
-On macOS arm64 with Apple M4, yt-dlp 2026.12.12, gallery-dl 1.32.22 and FFmpeg 9.1. Use Python 3.11+, ffmpeg, ffprobe, yt-dlp, gallery-dl and aria2c on PATH. Each script writes CSV in the current directory, refuses to overwrite results and uses disposable generated media. No external origin is needed. Run the following separately from a fresh output directory with `bench` set to the absolute benchmarks directory.
+On macOS arm64 with Apple M4, yt-dlp 2026.12.12, gallery-dl 1.32.22 and FFmpeg 9.1. Use Python 3.11+, ffmpeg, ffprobe, yt-dlp and gallery-dl on PATH. Each script writes CSV in the current directory, refuses to overwrite results and uses disposable generated media. No external origin is needed. Run the following separately from a fresh output directory with `bench` set to the absolute benchmarks directory.
 
 ```sh
 python3 "$bench/media.py" streams
@@ -114,9 +116,9 @@ python3 "$bench/media.py" large --rounds 1 --go-binary "$binary"
 
 ### Large transfer repeat and recovery
 
-Use `--reverse --rounds 1` in a fresh directory for the [opposite order](results/large-reverse.csv). Each trial starts a fresh process with potentially warm OS caches. No cache flush was forced. Across both CLI rounds, uncapped 5 GB range transfers took 3.28–3.97 s with Native and 15.24–18.67 s with aria2c. With a 64 MiB/s connection cap they took about 76 s and 17.35–19.24 s respectively. The [single Go round](results/large-go.csv) took 2.29 s uncapped and 74.61 s capped with ranges. Keep Auto unchanged given the dependence on server behavior. First write measures server response timing. Peak HTTP measures simultaneous requests. Child RSS is a cumulative high-water mark. Budget one full output plus temporary overhead per trial.
+An earlier build recorded the [opposite order](results/large-reverse.csv). Each trial starts a fresh process with potentially warm OS caches. No cache flush was forced. Across both CLI rounds, uncapped 5 GB range transfers took 3.28–3.97 s with Native and 15.24–18.67 s with aria2c. With a 64 MiB/s connection cap they took about 76 s and 17.35–19.24 s respectively. The [single Go round](results/large-go.csv) took 2.29 s uncapped and 74.61 s capped with ranges. First write measures server response timing. Peak HTTP measures simultaneous requests. Child RSS is a cumulative high-water mark. Budget one full output plus temporary overhead per trial.
 
-Stash checks validators for eligible anonymous single-format direct MP4s and discards stale partials. Other inputs still depend on downloader recovery. From server run `STASH_BENCH=1 BENCH_RESUME=1 BENCH_ENGINE=native go test -count=1 -v ./internal/app -run '^TestLocalWorkload$'` and repeat with aria2c. Replace BENCH_RESUME with BENCH_SITE to exercise generated site pages or BENCH_RESTART with BENCH_IDLE=10 to time the next job after idle. Each command exits immediately on completion so low-memory hosts retain no idle downloader.
+Stash checks validators for eligible anonymous single-format direct MP4s and discards stale partials. Other inputs still depend on downloader recovery. From server run `STASH_BENCH=1 BENCH_RESUME=1 BENCH_ENGINE=native go test -count=1 -v ./internal/app -run '^TestLocalWorkload$'`. Replace BENCH_RESUME with BENCH_SITE to exercise generated site pages or BENCH_RESTART with BENCH_IDLE=10 to time the next job after idle. Each command exits immediately on completion so low-memory hosts retain no idle downloader.
 
 ### Matched launcher diagnostic
 

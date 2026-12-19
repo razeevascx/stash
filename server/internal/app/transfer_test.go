@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -223,7 +222,7 @@ func TestPublicDirectFixtures(t *testing.T) {
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 		defer cancel()
-		engines := []string{"go", "native", "aria2c", "generic"}
+		engines := []string{"go", "native", "generic"}
 		if v.mode == "gallery" {
 			engines = []string{"go", "gallery-dl"}
 		}
@@ -258,16 +257,10 @@ func TestPublicDirectFixtures(t *testing.T) {
 				if engine == "generic" {
 					args = append(args, "--ies", "generic")
 				}
-				if engine == "aria2c" {
-					args = append(args, "--downloader", "http:aria2c", "--downloader-args", "aria2c:--no-conf=true --no-netrc=true --follow-metalink=false --follow-torrent=false")
-				}
 				cmd := tool(ctx, append(args, "--", v.link)...)
 				cmd.Dir = dir
-				out, err := cmd.CombinedOutput()
+				_, err := cmd.CombinedOutput()
 				must(t, err)
-				if bytes.Contains(out, []byte("Invoking aria2c downloader")) != (engine == "aria2c") {
-					t.Fatal("engine mismatch")
-				}
 				must(t, publish(j, filepath.Join(dir, "item.mp4")))
 			})
 			b, err := os.ReadFile(filepath.Join(media, j.File))

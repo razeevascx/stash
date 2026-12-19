@@ -84,7 +84,7 @@ func TestResumeVersion(t *testing.T) {
 	const source = "http://8.8.8.8/fixture"
 	check := func() { _, err := checkCheckpoint(t.Context(), dir, source); must(t, err) }
 	check()
-	for _, name := range []string{"item.mp4.part", "item.mp4.part.aria2", "item.mp4.ytdl"} {
+	for _, name := range []string{"item.mp4.part", "item.mp4.ytdl"} {
 		path := filepath.Join(dir, name)
 		must(t, os.WriteFile(path, []byte("stale"), 0600))
 		check()
@@ -158,12 +158,12 @@ func TestAnonymousTransfer(t *testing.T) {
 		w.Write([]byte(data))
 		return w.Result(), nil
 	}))
-	j := Job{Mode: "best", Source: "http://8.8.8.8/test.mp4", genericUntil: time.Now().Add(time.Minute), Options: DownloadOptions{Downloader: "native"}}
+	j := Job{Mode: "best", Source: "http://8.8.8.8/test.mp4", genericUntil: time.Now().Add(time.Minute)}
 	if j.directInput(directVersion{key: "abc"}, time.Now()) != nil {
 		t.Fatal("anonymous selection reused in yt-dlp")
 	}
 	for _, change := range []func(*Job){
-		func(j *Job) { j.Options.Downloader = "aria2c" }, func(j *Job) { j.Options.Downloader = "" }, func(j *Job) { j.Options.Rate = "2M" },
+		func(j *Job) { j.Options.Rate = "2M" },
 		func(j *Job) { j.Options.Cookies = true }, func(j *Job) { j.password = "test" }, func(j *Job) { j.Mode = "audio" },
 		func(j *Job) { j.Source = "http://127.0.0.1/private" }, func(j *Job) { j.genericUntil = time.Time{} },
 	} {

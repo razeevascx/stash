@@ -34,7 +34,6 @@ jobs:
             for tool in yt-dlp gallery-dl; do
               /opt/stash/guard "$tool" --version
             done
-            aria2c --version
             ffmpeg -version
             ffprobe -version
           '
@@ -50,7 +49,7 @@ jobs:
               assert pathlib.Path(module.__cached__).is_file(), module.__name__
           PYTHON
 
-      - name: Verify installed downloaders and aria2c offline
+      - name: Verify installed downloaders offline
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/smoke" deploy/smoke.go
           docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,noexec \
