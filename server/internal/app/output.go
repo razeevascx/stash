@@ -43,7 +43,7 @@ func validFolder(name string) bool {
 	return name == "" || len(name) <= 100 && name == clean(name) && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "@") && !strings.HasPrefix(lower, "metube.") && lower != "metube" && filepath.Base(name) == name
 }
 func (o DownloadOptions) outputError(mode string, duration float64) error {
-	if o.Downloader != "" && (o.Downloader != "aria2c" || !ariaAvailable()) {
+	if o.Downloader != "" && o.Downloader != "native" && (o.Downloader != "aria2c" || !ariaAvailable()) {
 		return errors.New("Downloader unavailable.")
 	}
 	if !validFolder(o.Folder) {

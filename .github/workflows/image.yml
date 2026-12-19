@@ -30,6 +30,11 @@ jobs:
             for tool in stash gallery-dl yt-dlp ffmpeg ffprobe; do
               command -v "$tool"
             done
+            for tool in yt-dlp gallery-dl; do
+              /opt/stash/media-tool "$tool" --version
+              PATH=/nonexistent /opt/stash/media-tool "$tool" --version
+            done
+            aria2c --version
             ffmpeg -version
             ffprobe -version
           '

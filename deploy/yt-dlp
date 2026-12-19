@@ -2,6 +2,9 @@
 """Run the media tools with only a Unix socket to the validating Go proxy."""
 import ctypes as c
 import errno
+import os
+import runpy
+import shutil
 import socket
 import sys
 
@@ -48,9 +51,20 @@ init, connect = socket.socket.__init__, socket.socket.connect
 socket.socket.__init__ = local_socket
 socket.socket.connect = connect_proxy
 
-if sys.argv[0].endswith("gallery-dl"):
-    import gallery_dl
-    gallery_dl.main()
-else:
-    import yt_dlp
-    yt_dlp.main()
+# Run installed Python console scripts in this process so the socket adapter
+# stays active. Standalone binaries cannot use the Unix-only proxy.
+tool = sys.argv.pop(1)
+if tool not in ("yt-dlp", "gallery-dl"):
+    sys.exit("Unknown media tool")
+sys.argv[0] = tool
+path = shutil.which(tool)
+if path:
+    with open(path, "rb") as script:
+        shebang = script.readline(256).strip()
+        interpreter = os.fsdecode(shebang[2:])
+        if (shebang.startswith(b"#!/") and os.path.isfile(interpreter)
+                and os.path.samefile(interpreter, sys.executable)):
+            runpy.run_path(path, run_name="__main__")
+            sys.exit(0)
+
+runpy.run_module(tool.replace("-", "_"), run_name="__main__", alter_sys=True)

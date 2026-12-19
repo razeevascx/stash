@@ -131,7 +131,7 @@ func (p Preview) valid(m string) bool {
 }
 func tool(ctx context.Context, args ...string) *exec.Cmd {
 	args = append([]string{"--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-playlist", "--proxy", "http://" + outbound.ProxyAddr, "--socket-timeout", "20", "--retries", "2", "--no-warnings", "--downloader", "native"}, args...)
-	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
+	cmd := downloader(ctx, "yt-dlp", args...)
 	processGroup(cmd)
 	return cmd
 }
@@ -400,7 +400,7 @@ func (o DownloadOptions) args(mode string) []string {
 	if o.Bitrate != 0 {
 		args = append(args, "--audio-quality", strconv.Itoa(o.Bitrate)+"K")
 	}
-	if o.Downloader == "aria2c" {
+	if o.Downloader == "aria2c" || (o.Downloader == "" && !standalone(mode) && mode != "gallery" && ariaAvailable()) {
 		args = append(args, "--downloader", "http:aria2c", "--downloader-args", "aria2c:--no-conf=true --no-netrc=true --check-certificate=true --follow-metalink=false --follow-torrent=false")
 	}
 	if o.Sponsor {

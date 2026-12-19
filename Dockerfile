@@ -18,12 +18,11 @@ RUN go test ./... && go build -o /stash .
 FROM python:3.13-slim-bookworm AS runtime
 COPY deploy/gallery-requirements.txt /tmp/gallery-requirements.txt
 ARG YTDLP_VERSION=2026.12.12
-RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 ca-certificates && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends aria2 libseccomp2 ca-certificates && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir -r /tmp/gallery-requirements.txt "yt-dlp==${YTDLP_VERSION}"
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
 COPY --from=server /stash /usr/local/bin/
-COPY --chmod=755 deploy/yt-dlp /usr/local/bin/yt-dlp
-COPY --chmod=755 deploy/yt-dlp /usr/local/bin/gallery-dl
+COPY --chmod=755 deploy/yt-dlp /opt/stash/media-tool
 WORKDIR /data
 ENV LISTEN=:8080 STASH_UNIX_PROXY=1 HOME=/tmp PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000

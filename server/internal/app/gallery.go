@@ -66,17 +66,17 @@ func galleryExtension(s string) string {
 }
 
 func galleryCommand(ctx context.Context, cookies bool, args ...string) (*exec.Cmd, func(), error) {
-	path, err := exec.LookPath("gallery-dl")
-	if err != nil {
-		return nil, nil, errors.New("gallery-dl is unavailable. Run bun run setup:gallery and restart Stash.")
-	}
 	base := []string{"--config-ignore", "--no-input", "--no-postprocessors", "--cache-file", ":memory:", "--proxy", "http://" + outbound.ProxyAddr, "-o", "extractor.proxy-env=false", "--http-timeout", "20", "--retries", "2"}
 	cookieArgs, cleanup, err := cookieArguments(cookies)
 	if err != nil {
 		return nil, cleanup, err
 	}
 	base = append(base, cookieArgs...)
-	cmd := exec.CommandContext(ctx, path, append(base, args...)...)
+	cmd := downloader(ctx, "gallery-dl", append(base, args...)...)
+	if cmd.Err != nil {
+		cleanup()
+		return nil, nil, errors.New("gallery-dl is unavailable. Run bun run setup:gallery and restart Stash.")
+	}
 	processGroup(cmd)
 	return cmd, cleanup, nil
 }

@@ -176,9 +176,11 @@ export function AdvancedOptions({
               <Select
                 showLabel
                 label="Downloader"
-                options={aria ? ["", "aria2c"] : [""]}
-                value={aria ? v.Downloader : ""}
-                display={(s) => s || "Native"}
+                options={aria ? ["", "aria2c", "native"] : ["native"]}
+                value={aria ? v.Downloader : "native"}
+                display={(s) =>
+                  s === "native" ? "Native" : s || "Auto (aria2c)"
+                }
                 onChange={(Downloader) => update({ Downloader })}
               />
             </>
