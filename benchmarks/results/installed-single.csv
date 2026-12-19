@@ -1,0 +1,7 @@
+pair,test,app,engine,bytes,start_s,idle_anon_MiB,idle_working_MiB,time_s,cpu_s,peak_anon_MiB,peak_working_MiB,aria_pids,concurrent_aria,samples,verified,error
+2,single,Stash,aria2c,4372373,0.394,2.52,3.57,4.364,3.539,48.48,51.36,3,1,169,1,
+2,single,Candidate,aria2c,4372373,0.671,2.41,3.46,4.101,3.6,48.51,51.29,4,1,159,1,
+3,single,Candidate,aria2c,4372373,0.385,2.33,3.5,4.003,3.594,49.15,51.79,2,1,156,1,
+3,single,Stash,aria2c,4372373,0.397,2.53,3.25,4.005,3.58,48.22,50.98,4,1,156,1,
+4,single,Stash,aria2c,4372373,0.386,2.48,3.39,4.037,3.596,50.29,52.93,2,1,157,1,
+4,single,Candidate,aria2c,4372373,0.386,2.35,3.23,4.282,3.75,49.41,52.0,3,1,164,1,

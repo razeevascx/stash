@@ -41,7 +41,11 @@ func main() {
 	})}
 	go proxy.Serve(l)
 	check := func(name string, want []byte, args ...string) []byte {
-		out, err := exec.CommandContext(ctx, "/opt/stash/guard", args...).CombinedOutput()
+		cmd := exec.CommandContext(ctx, "/opt/stash/guard", args...)
+		if name == "direct.mp4" {
+			cmd.Stdin = bytes.NewBufferString(`{"id":"media","title":"media","extractor":"generic","extractor_key":"Generic","url":"http://example.org/test.mp4","webpage_url":"http://example.org/test.mp4","ext":"mp4","protocol":"http","format_id":"mp4","filesize":5120}`)
+		}
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			log.Fatalf("%s: %v %s", name, err, out)
 		}
@@ -60,6 +64,7 @@ func main() {
 			log.Fatal("unexpected downloader")
 		}
 	}
+	check("direct.mp4", media, "yt-dlp", "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--proxy", addr, "--no-simulate", "--load-info-json", "-", "-o", "direct.mp4")
 	check("item.png", image, "gallery-dl", "--config-ignore", "--no-input", "--no-postprocessors", "--cache-file", ":memory:", "--proxy", addr, "-o", "extractor.proxy-env=false", "-o", "extractor.modules=directlink", "--no-mtime", "-D", ".", "-f", "item.png", "--", "http://example.org/test.png")
 	proxy.Close()
 	verifyServer(ctx)

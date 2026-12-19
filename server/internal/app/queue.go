@@ -16,6 +16,10 @@ const stage = "media/.stash"
 const low = "Low disk space. Delete files to free space before downloading."
 
 type Job struct {
+	DirectMP4                            bool `json:",omitempty"`
+	genericUntil                         time.Time
+	phaseStart                           time.Time
+	inProcessing                         bool
 	Telegram                             *telegramReply `json:",omitempty"`
 	password                             string
 	Protected                            bool
@@ -77,6 +81,7 @@ func startPending(start func(context.Context, *Job)) {
 		}
 		next := *j
 		next.Status = "downloading"
+		next.Speed, next.ETA = 0, 0
 		next.Error = ""
 		if save(&next) != nil {
 			j.Error = storageError
@@ -85,6 +90,9 @@ func startPending(start func(context.Context, *Job)) {
 		}
 		j.Status, j.Updated, j.Error = next.Status, next.Updated, ""
 		ctx, cancel := context.WithCancel(context.Background())
+		j.Speed, j.ETA = 0, 0
+		j.phaseStart = time.Now()
+		j.inProcessing = false
 		running[j.ID] = cancel
 		go start(ctx, j)
 	}

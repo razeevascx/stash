@@ -1,0 +1,13 @@
+round,protocol,delay_ms,engine,fragments,files,source_bytes,ranges,cap_Bps,seconds,cpu_seconds,peak_http,requests,first_write_s,responses_started,retry_messages,children_high_water_kib
+1,MP4,80,native,1,1,2332687,True,0,1.0944,0.91,1,2,0.9068,2,0,72240
+1,generic,80,native,1,1,2332687,True,0,0.7527,0.57,1,2,0.5856,2,0,72240
+1,metadata,80,native,1,1,2332687,True,0,0.7034,0.61,1,1,0.6229,1,0,72240
+1,audio,80,native,1,1,2332687,True,0,1.1338,0.95,1,2,0.8697,2,0,72240
+1,mp3,80,native,1,1,2332687,True,0,1.1383,0.98,1,2,0.8556,2,0,72240
+1,mkv,80,native,1,1,2332687,True,0,1.1062,0.92,1,2,0.8566,2,0,72240
+2,MP4,80,native,1,1,2332687,True,0,1.0522,0.88,1,2,0.8661,2,0,72240
+2,generic,80,native,1,1,2332687,True,0,0.7833,0.6,1,2,0.6011,2,0,72240
+2,metadata,80,native,1,1,2332687,True,0,0.6691,0.58,1,1,0.5874,1,0,72240
+2,audio,80,native,1,1,2332687,True,0,1.1544,0.98,1,2,0.8571,2,0,72240
+2,mp3,80,native,1,1,2332687,True,0,1.1424,0.97,1,2,0.862,2,0,72240
+2,mkv,80,native,1,1,2332687,True,0,1.0871,0.91,1,2,0.8479,2,0,72240

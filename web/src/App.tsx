@@ -63,6 +63,17 @@ type Job = {
   ETA: number;
 };
 type Snapshot = {
+  performance?: {
+    Workers: number;
+    Engines: string[] | null;
+    Active: number;
+    Queued: number;
+    Inspecting: number;
+    Speed: number;
+    InspectMS: number;
+    DownloadMS: number;
+    ProcessMS: number;
+  };
   cookies?: boolean;
   aria?: boolean;
   subscriptions?: Subscription[];
@@ -205,6 +216,48 @@ function size(n: number) {
   const i = Math.min(4, Math.floor(Math.log2(Math.max(n, 1)) / 10));
   return +(n / 1024 ** i).toFixed(1) + " " + ["B", "KB", "MB", "GB", "TB"][i];
 }
+function Performance({ data }: { data: Snapshot }) {
+  const [open, setOpen] = useState(false);
+  const stats = data.performance;
+  if (!stats) return null;
+  const engines = stats.Engines?.map((name) =>
+    name === "native" ? "Native" : name,
+  );
+  const seconds = (ms: number) => (ms / 1000).toFixed(1) + " s";
+  return (
+    <details
+      className="card integration-help performance"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>Queue performance</summary>
+      {open && (
+        <>
+          <dl>
+            <div><dt>Waiting</dt><dd>{stats.Queued}</dd></div>
+            <div><dt>Active workers</dt><dd>{stats.Active} / {stats.Workers}</dd></div>
+            <div><dt>Inspecting</dt><dd>{stats.Inspecting}</dd></div>
+            <div><dt>Reported speed</dt><dd>{size(stats.Speed)}/s</dd></div>
+            <div><dt>HTTP engines</dt><dd>{engines?.join(", ") || "Idle"}</dd></div>
+          </dl>
+          <small>
+            Stash time since startup. Concurrent jobs add together. Download
+            time includes downloader startup and extraction.
+          </small>
+          <dl>
+            <div><dt>Inspection</dt><dd>{seconds(stats.InspectMS)}</dd></div>
+            <div><dt>Download</dt><dd>{seconds(stats.DownloadMS)}</dd></div>
+            <div><dt>Processing</dt><dd>{seconds(stats.ProcessMS)}</dd></div>
+          </dl>
+          <small>
+            CPU and memory unavailable for Stash, child processes and the
+            container.
+          </small>
+        </>
+      )}
+    </details>
+  );
+}
+
 function Thumbnail({
   file,
   job,
@@ -1790,7 +1843,16 @@ export default function App() {
               {preview && (
                 <div className="card preview">
                   <div className="row">
-                    {preview.Thumb && <img alt="" src={preview.Thumb} />}
+                    {preview.Thumb && (
+                      <img
+                        key={preview.Thumb}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        src={preview.Thumb}
+                        onError={(event) => { event.currentTarget.hidden = true; }}
+                      />
+                    )}
                     <div>
                       {preview.Playlist && !singleImage ? (
                         <strong title={preview.Title}>{preview.Title}</strong>
@@ -2131,6 +2193,7 @@ export default function App() {
           </section>
         ) : queue ? (
           <section aria-label={view}>
+            <Performance data={data} />
             {queueBatch.ids ? (
               <BatchActions
                 {...batchProps}

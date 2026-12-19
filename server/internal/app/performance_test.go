@@ -1,10 +1,14 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"slices"
 	"testing"
+	"time"
 )
 
 func BenchmarkPlaybackSeek(b *testing.B) {
@@ -41,5 +45,38 @@ func BenchmarkTelegramQueue(b *testing.B) {
 		_, err := db.Exec("DELETE FROM jobs")
 		must(b, err)
 		b.StartTimer()
+	}
+}
+
+func TestPerformanceSnapshot(t *testing.T) {
+	setup(t)
+	now := time.Now()
+	jobs = []*Job{{Status: "queued"}, {Status: "paused", Speed: 10}, {Status: "downloading", Speed: 42, phaseStart: now.Add(-time.Second)}, {Status: "processing", Speed: 80, phaseStart: now.Add(-2 * time.Second), inProcessing: true}}
+	running["one"] = nil
+	running["two"] = nil
+	defer func() { jobs = nil; running = map[string]context.CancelFunc{} }()
+	p := performance(now, true)
+	if p.Active != 2 || p.Workers != 4 || p.Queued != 1 || p.Speed != 42 || p.DownloadMS != downloadTime.Milliseconds()+1000 || p.ProcessMS != processingTime.Milliseconds()+2000 {
+		t.Fatal(p)
+	}
+	if !reflect.DeepEqual(performance(now, true), p) || !slices.Equal(p.Engines, []string{"aria2c"}) {
+		t.Fatal("reading metrics changed totals")
+	}
+}
+
+func BenchmarkPerformance(b *testing.B) {
+	for _, count := range []int{0, 4, 100} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			setup(b)
+			defer func() { jobs = nil }()
+			now := time.Now()
+			for range count {
+				jobs = append(jobs, &Job{Status: "downloading", phaseStart: now, Speed: 100})
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				performance(now, true)
+			}
+		})
 	}
 }

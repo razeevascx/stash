@@ -2051,3 +2051,22 @@ input[role="switch"]:focus-visible {
 .integration-help button {
   margin-top: 6px;
 }
+
+.performance {
+  margin-bottom: 12px;
+  padding-block: 10px;
+}
+.performance dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: 12px;
+  margin-block: 14px;
+}
+.performance dt {
+  font-size: 13px;
+}
+.performance dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}

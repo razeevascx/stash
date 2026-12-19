@@ -1,0 +1,54 @@
+=== RUN   TestLocalWorkload
+workers=4 engine=native bytes=1820516
+completed=0 heap=2405616 goroutines=4 descriptors=9 staged=0
+completed=8 heap=4639744 goroutines=4 descriptors=9 staged=0
+elapsed=2.309 cpu=7.652 requests=16 slowest_snapshot=1.661416ms
+completed=8 heap=4656384 goroutines=4 descriptors=9 staged=0
+--- PASS: TestLocalWorkload (3.45s)
+PASS
+ok  	stash/internal/app	3.674s
+=== RUN   TestLocalWorkload
+workers=4 engine=aria2c bytes=1820516
+completed=0 heap=2405632 goroutines=4 descriptors=9 staged=0
+completed=8 heap=4633752 goroutines=4 descriptors=9 staged=0
+elapsed=2.206 cpu=7.152 requests=24 slowest_snapshot=2.283708ms
+completed=8 heap=4650344 goroutines=4 descriptors=9 staged=0
+--- PASS: TestLocalWorkload (3.35s)
+PASS
+ok  	stash/internal/app	3.521s
+=== RUN   TestLocalWorkload
+workers=4 engine=aria2c bytes=1820516
+completed=0 heap=2405776 goroutines=4 descriptors=9 staged=0
+completed=8 heap=4639672 goroutines=4 descriptors=9 staged=0
+elapsed=2.384 cpu=7.878 requests=24 slowest_snapshot=2.691125ms
+completed=8 heap=4656280 goroutines=4 descriptors=9 staged=0
+--- PASS: TestLocalWorkload (3.53s)
+PASS
+ok  	stash/internal/app	3.700s
+=== RUN   TestLocalWorkload
+workers=4 engine=native bytes=1820516
+completed=0 heap=2405616 goroutines=4 descriptors=9 staged=0
+completed=8 heap=4630432 goroutines=4 descriptors=9 staged=0
+elapsed=2.383 cpu=7.882 requests=16 slowest_snapshot=1.986875ms
+completed=8 heap=4647040 goroutines=4 descriptors=9 staged=0
+--- PASS: TestLocalWorkload (3.52s)
+PASS
+ok  	stash/internal/app	3.762s
+=== RUN   TestLocalWorkload
+workers=4 engine=native bytes=1820516
+completed=0 heap=2405776 goroutines=4 descriptors=9 staged=0
+completed=8 heap=4631832 goroutines=4 descriptors=9 staged=0
+elapsed=2.328 cpu=7.723 requests=16 slowest_snapshot=2.113791ms
+completed=8 heap=4648424 goroutines=4 descriptors=9 staged=0
+--- PASS: TestLocalWorkload (3.46s)
+PASS
+ok  	stash/internal/app	3.744s
+=== RUN   TestLocalWorkload
+workers=4 engine=aria2c bytes=1820516
+completed=0 heap=2405408 goroutines=4 descriptors=9 staged=0
+completed=8 heap=4646808 goroutines=4 descriptors=9 staged=0
+elapsed=2.151 cpu=7.093 requests=24 slowest_snapshot=2.335ms
+completed=8 heap=4663400 goroutines=4 descriptors=9 staged=0
+--- PASS: TestLocalWorkload (3.30s)
+PASS
+ok  	stash/internal/app	3.468s

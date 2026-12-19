@@ -9,7 +9,6 @@ services:
     security_opt: ["no-new-privileges:true"]
     tmpfs:
       - /tmp:mode=1777,noexec
-      - /run/stash-gallery:exec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=512m
     environment:
       RESERVE_MB: ${RESERVE_MB:-1024}
       WORKERS: ${WORKERS:-4}

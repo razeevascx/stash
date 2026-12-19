@@ -78,7 +78,30 @@ func galleryCommand(ctx context.Context, cookies bool, args ...string) (*exec.Cm
 		return nil, nil, errors.New("gallery-dl is unavailable. Run bun run setup:gallery and restart Stash.")
 	}
 	processGroup(cmd)
+	if os.Getenv("STASH_UNIX_PROXY") == "1" {
+		remove, err := galleryTemp(cmd, "/run/stash-gallery")
+		if err != nil {
+			cleanup()
+			return nil, nil, errors.New("Gallery temporary storage unavailable.")
+		}
+		return cmd, func() { remove(); cleanup() }, nil
+	}
 	return cmd, cleanup, nil
+}
+
+// The single-file executable cannot remove its unpacked libraries after
+// SIGKILL. Give the parent ownership of a separate directory per command.
+func galleryTemp(cmd *exec.Cmd, root string) (func(), error) {
+	dir, err := os.MkdirTemp(root, "job-")
+	if os.IsNotExist(err) {
+		// Native containers may use the executable system temporary directory.
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = append(cmd.Environ(), "TMPDIR="+dir)
+	return func() { os.RemoveAll(dir) }, nil
 }
 
 const maxGalleryItems = 200
@@ -234,6 +257,11 @@ func downloadGallery(ctx context.Context, j *Job, dir string) (string, string) {
 			if j.Options.ImageFormat == "" {
 				return name, ""
 			}
+			mu.Lock()
+			if ctx.Err() == nil {
+				j.processing()
+			}
+			mu.Unlock()
 			return convertImage(ctx, dir, name, j.Options)
 		case <-tick.C:
 			if f, e := os.Stat(path + ".part"); e == nil {

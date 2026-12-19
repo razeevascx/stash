@@ -1,8 +1,8 @@
 package app
 
 import (
+	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"io/fs"
 	"mime"
@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -148,13 +150,60 @@ func files(w http.ResponseWriter, r *http.Request) {
 }
 
 // Keep image bytes out of the recurring queue snapshot.
-func saveCover(id, thumbnail string) bool {
-	_, encoded, ok := strings.Cut(thumbnail, ",")
-	if !ok {
-		return false
+// Only the opaque inspection ID is sent to clients. A cancelled browser
+// request leaves the cover available for a subsequent queue request.
+type artwork struct {
+	link  string
+	mu    sync.Mutex
+	image []byte
+}
+
+func (a *artwork) load(ctx context.Context) []byte {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.image == nil && ctx.Err() == nil {
+		select {
+		case previewSlots <- struct{}{}:
+			defer func() { <-previewSlots }()
+		case <-ctx.Done():
+			return nil
+		}
+		a.image = previewImage(ctx, a.link, 512000)
 	}
-	image, err := base64.StdEncoding.DecodeString(encoded)
-	return err == nil && os.WriteFile(filepath.Join("state", "cover-"+id), image, 0600) == nil
+	return a.image
+}
+
+// Publication can win the race with artwork. Attach only to the original
+// queue entry or its published file, never to a cleared or deleted entry.
+func (a *artwork) attach(j *Job) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	image := a.load(ctx)
+	if image == nil {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	path := filepath.Join("state", "cover-"+j.ID)
+	if os.WriteFile(path, image, 0600) != nil {
+		return
+	}
+	if slices.Contains(jobs, j) {
+		j.Cover = true
+		if save(j) == nil {
+			return
+		}
+		j.Cover = false
+	} else if j.Status == "complete" {
+		result, err := db.Exec("UPDATE media_info SET cover=? WHERE path=? AND cover='' AND fingerprint=?", j.ID, j.File, mediaKey(j.Source, j.Mode))
+		if err == nil {
+			if n, _ := result.RowsAffected(); n == 1 {
+				libraryRevision.Add(1)
+				return
+			}
+		}
+	}
+	os.Remove(path)
 }
 
 func cover(w http.ResponseWriter, r *http.Request) {

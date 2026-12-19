@@ -37,6 +37,7 @@ func (stream *eventStream) snapshot() eventSnapshot {
 		return stream.latest
 	}
 
+	aria := ariaAvailable()
 	mu.Lock()
 	list := make([]Job, len(jobs))
 	for i, j := range jobs {
@@ -45,6 +46,7 @@ func (stream *eventStream) snapshot() eventSnapshot {
 		list[i].Telegram = nil
 		list[i].password = ""
 	}
+	metrics := performance(time.Now(), aria)
 	mu.Unlock()
 
 	next := stream.latest
@@ -60,8 +62,8 @@ func (stream *eventStream) snapshot() eventSnapshot {
 	}
 
 	data, _ := json.Marshal(map[string]any{
-		"jobs": list, "free": free(), "reserve": reserve,
-		"cookies": cookiesConfigured(), "aria": ariaAvailable(), "subscriptions": subscriptions(),
+		"performance": metrics, "jobs": list, "free": free(), "reserve": reserve,
+		"cookies": cookiesConfigured(), "aria": aria, "subscriptions": subscriptions(),
 	})
 	frame := make([]byte, 0, len(data)+8)
 	frame = append(frame, "data: "...)

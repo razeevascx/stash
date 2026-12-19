@@ -265,10 +265,23 @@ func TestPausedQueueAndCancel(t *testing.T) {
 func TestJobCover(t *testing.T) {
 	setup(t)
 	must(t, os.Mkdir("state", 0700))
-	cache["cover-test"] = Preview{Video: true, Title: "Clip", Thumb: "data:image/png;base64,iVBORw0KGgo=", expires: time.Now().Add(time.Minute)}
+	cache["cover-test"] = Preview{Video: true, Title: "Clip", art: &artwork{image: []byte("\x89PNG\r\n\x1a\n")}, expires: time.Now().Add(time.Minute)}
 	defer delete(cache, "cover-test")
 	if request("POST", "/api/add", `{"URL":"cover-test","Mode":"best"}`).Code != 200 {
 		t.Fatal("add failed")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		ready := jobs[0].Cover
+		mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cover not stored")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	jobs = nil
 	restore()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -190,5 +191,41 @@ func TestSubscriptionPhotoAndTemporaryJob(t *testing.T) {
 	saved, ok := loadFeed(f.ID)
 	if !ok || !saved.Seen[entryKey(parent)] || len(jobs) != 3 || jobs[1].Mode != "gallery" || jobs[2].Mode != "audio" || jobs[1].Options.Split || jobs[2].Options.Folder != "Saved" || jobs[1].Status != "paused" {
 		t.Fatal("wrong subscription photo batch")
+	}
+}
+
+func TestCancelledGalleryCleanup(t *testing.T) {
+	root := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", `mkdir "$TMPDIR/unpacked"; exec sleep 30`)
+	processGroup(cmd)
+	cleanup, err := galleryTemp(cmd, root)
+	must(t, err)
+	defer cleanup()
+	must(t, cmd.Start())
+	other, err := os.MkdirTemp(root, "job-")
+	must(t, err)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		matches, err := filepath.Glob(filepath.Join(root, "job-*", "unpacked"))
+		must(t, err)
+		if len(matches) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("gallery never unpacked")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if cmd.Wait() == nil {
+		t.Fatal("expected cancellation")
+	}
+	cleanup()
+	entries, err := os.ReadDir(root)
+	must(t, err)
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(other) {
+		t.Fatal("cleanup crossed job boundary")
 	}
 }

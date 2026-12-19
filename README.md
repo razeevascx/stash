@@ -91,7 +91,9 @@ Build the Linux image from the repository root with Docker BuildKit.
 docker build --target runtime -t stash:local .
 ```
 
-The [Dockerfile](Dockerfile) targets Linux AMD64. The Debian runtime uses checksum-verified standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) and [gallery-dl](https://codeberg.org/mikf/gallery-dl/releases/tag/v1.32.22) executables. Stash runs as UID and GID 1000 without system Python or pip. The native guard installs the Unix-only filter before starting either downloader. Compose keeps `/tmp` non-executable. For a read-only deployment, also mount the private tmpfs from [compose.yaml](compose.yaml) at `/run/stash-gallery` so gallery-dl can load its bundled libraries.
+The [Dockerfile](Dockerfile) targets Linux AMD64. The default image installs yt-dlp 2026.12.12 and gallery-dl 1.32.22 on Python 3.13 at build time to reduce worker memory and gallery startup time. Stash runs as UID and GID 1000. The native guard installs the Unix-only filter before starting either downloader. Compose keeps `/tmp` non-executable.
+
+For the standalone executables, build with `--build-arg DOWNLOADER_RUNTIME=standalone`. With a read-only root and non-executable `/tmp`, that variant also requires the tmpfs mount `/run/stash-gallery:exec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=512m` for gallery-dl to load its bundled libraries.
 
 The [image workflow](.github/workflows/image.yml) runs only when triggered manually. In GitHub, open **Actions → Build Stash image → Run workflow** and select a branch. After the tests and runtime checks pass, the workflow publishes a Linux AMD64 image to GitHub Container Registry using the built-in `GITHUB_TOKEN`.
 
@@ -145,6 +147,37 @@ Use Docker Compose on a Linux host with seccomp, a filesystem supporting hard li
    ```
 
    Confirm unauthenticated requests to the page, assets, API, events and files all return 401. Run the [release checks](Prd.md#release-criteria) with copies of media. Include a reserve test by temporarily setting RESERVE_MB above available space. Verify playback and seeking, file deletion from the share, reconnects, and restarting while jobs are in different states. Check staging after cancellation.
+
+### Direct MP4 inspection and resume
+
+For a public single-format MP4 in Best quality, Stash can reuse the inspected format for up to one minute. The selected address must match the original address and the server must confirm a strong ETag, MP4 content type and length. Credentials, cookies, query strings, redirects, playlists and format changes use ordinary extraction. A failed transfer is never automatically replayed by the shortcut.
+
+For eligible files Stash checks the source version before reusing partial downloads and checks it again after resume. If the version changed or cannot be verified, Stash discards the unverified checkpoint and starts fresh. For other sources, the original downloader controls resume. If a file may have changed, cancel the old job and start a fresh download.
+
+## Lower CPU use on a shared server
+
+For small direct MP4s, try two workers and select **Advanced options → Downloader → Native** before adding each job. Native uses yt-dlp’s built-in HTTP downloader. Auto still selects aria2c for eligible HTTP transfers when installed. Changing this selection leaves existing jobs alone.
+
+Wait for the queue to drain before recreating the service. From the Compose project directory, record the current worker setting and whether it came from the shell or `.env`. The default is four. Check only this setting to keep other configuration private.
+
+```sh
+docker compose exec -T stash printenv WORKERS
+```
+
+Set `WORKERS=2` in `.env` and remove any conflicting shell override. Apply and verify the change.
+
+```sh
+docker compose up -d --no-deps stash
+docker compose exec -T stash printenv WORKERS
+```
+
+To roll back, restore the original value or remove the entry if it was unset, restore any shell override, and repeat both commands. Return the Downloader selector to its previous value.
+
+Workers limit simultaneous jobs. Fragment concurrency controls how many pieces of a segmented HLS or DASH stream a single job fetches at once. Stash leaves that setting at the downloader default. Multiple fragments helped delayed streams in controlled tests, but they also multiplied simultaneous requests. Direct MP4s do not use that setting.
+
+On a four-thread Fedora host, eight pre-inspected 4.37 MB MP4s took **9.15 s with two workers** and **7.57 s with four**. Two workers used 14.93 instead of 24.30 container CPU-seconds. Median HTTP response time for the app page under load was 2.38 ms and 3.54 ms respectively. These are single runs on this host. Browser rendering and inspection time are excluded. Retest aria2c on larger files if the origin supports byte ranges and limits each connection separately. Compare elapsed time, CPU and hashes on your own workload before changing the selection. See the [benchmark instructions and results](benchmarks/README.md).
+
+Open **Queue performance** to see waiting jobs, active workers, selected HTTP engines, reported speed and accumulated stage times. Simultaneous jobs contribute separately. Timers reset on server restart. The panel uses the existing event stream. Only the downloader knows the actual protocol used for each stream.
 
 ## Operation and recovery
 

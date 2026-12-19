@@ -1,0 +1,60 @@
+goos: darwin
+goarch: arm64
+pkg: stash/internal/app
+cpu: Apple M4
+BenchmarkInspectionArtwork/single/fast/eager=true-10         	    3477	    324463 ns/op	    131072 body-bytes/op	         0.4833 cpu-ms/op	         1.000 requests/op	 1018158 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/single/fast/eager=true-10         	    3858	    313833 ns/op	    131072 body-bytes/op	         0.4768 cpu-ms/op	         1.000 requests/op	 1021860 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/single/fast/eager=true-10         	    3909	    313864 ns/op	    131072 body-bytes/op	         0.4728 cpu-ms/op	         1.000 requests/op	 1020284 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/single/fast/eager=false-10        	 1000000	      1039 ns/op	         0 body-bytes/op	         0.001135 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/fast/eager=false-10        	 1000000	      1040 ns/op	         0 body-bytes/op	         0.001135 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/fast/eager=false-10        	 1000000	      1042 ns/op	         0 body-bytes/op	         0.001137 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/slow/eager=true-10         	      10	 101878858 ns/op	    131072 body-bytes/op	         0.9008 cpu-ms/op	         1.000 requests/op	 1014320 B/op	      63 allocs/op
+BenchmarkInspectionArtwork/single/slow/eager=true-10         	      10	 101661150 ns/op	    131072 body-bytes/op	         1.046 cpu-ms/op	         1.000 requests/op	 1050847 B/op	      65 allocs/op
+BenchmarkInspectionArtwork/single/slow/eager=true-10         	      10	 101502208 ns/op	    131072 body-bytes/op	         1.098 cpu-ms/op	         1.000 requests/op	 1105190 B/op	      67 allocs/op
+BenchmarkInspectionArtwork/single/slow/eager=false-10        	  969970	      1043 ns/op	         0 body-bytes/op	         0.001137 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/slow/eager=false-10        	 1000000	      1057 ns/op	         0 body-bytes/op	         0.001151 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/slow/eager=false-10        	 1000000	      1057 ns/op	         0 body-bytes/op	         0.001156 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/missing/eager=true-10      	  363132	      3253 ns/op	         0 body-bytes/op	         0.003736 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/single/missing/eager=true-10      	  371199	      3307 ns/op	         0 body-bytes/op	         0.003771 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/single/missing/eager=true-10      	  363180	      3307 ns/op	         0 body-bytes/op	         0.003781 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/single/missing/eager=false-10     	 1000000	      1042 ns/op	         0 body-bytes/op	         0.001141 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/missing/eager=false-10     	 1000000	      1061 ns/op	         0 body-bytes/op	         0.001155 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/single/missing/eager=false-10     	 1000000	      1045 ns/op	         0 body-bytes/op	         0.001150 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/fast/eager=true-10       	    3705	    327391 ns/op	    131072 body-bytes/op	         0.4896 cpu-ms/op	         1.000 requests/op	 1012895 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/playlist/fast/eager=true-10       	    3759	    361377 ns/op	    131072 body-bytes/op	         0.5566 cpu-ms/op	         1.000 requests/op	 1015627 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/playlist/fast/eager=true-10       	    3681	    322773 ns/op	    131072 body-bytes/op	         0.4887 cpu-ms/op	         1.000 requests/op	 1016063 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/playlist/fast/eager=false-10      	 1000000	      1106 ns/op	         0 body-bytes/op	         0.001196 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/fast/eager=false-10      	 1000000	      1114 ns/op	         0 body-bytes/op	         0.001202 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/fast/eager=false-10      	 1000000	      1090 ns/op	         0 body-bytes/op	         0.001186 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/slow/eager=true-10       	      10	 101615375 ns/op	    131072 body-bytes/op	         1.012 cpu-ms/op	         1.000 requests/op	 1068775 B/op	      66 allocs/op
+BenchmarkInspectionArtwork/playlist/slow/eager=true-10       	      10	 101644862 ns/op	    131072 body-bytes/op	         1.172 cpu-ms/op	         1.000 requests/op	 1068904 B/op	      66 allocs/op
+BenchmarkInspectionArtwork/playlist/slow/eager=true-10       	      10	 101651254 ns/op	    131072 body-bytes/op	         1.173 cpu-ms/op	         1.000 requests/op	 1069075 B/op	      66 allocs/op
+BenchmarkInspectionArtwork/playlist/slow/eager=false-10      	 1000000	      1109 ns/op	         0 body-bytes/op	         0.001203 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/slow/eager=false-10      	 1000000	      1112 ns/op	         0 body-bytes/op	         0.001208 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/slow/eager=false-10      	 1000000	      1146 ns/op	         0 body-bytes/op	         0.001245 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/missing/eager=true-10    	  366435	      3342 ns/op	         0 body-bytes/op	         0.003905 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/playlist/missing/eager=true-10    	  359685	      3432 ns/op	         0 body-bytes/op	         0.003977 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/playlist/missing/eager=true-10    	  352960	      3348 ns/op	         0 body-bytes/op	         0.003923 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/playlist/missing/eager=false-10   	 1000000	      1126 ns/op	         0 body-bytes/op	         0.001237 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/missing/eager=false-10   	 1000000	      1197 ns/op	         0 body-bytes/op	         0.001292 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/playlist/missing/eager=false-10   	  948722	      1218 ns/op	         0 body-bytes/op	         0.001342 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/fast/eager=true-10        	    3660	    402188 ns/op	    131072 body-bytes/op	         0.6052 cpu-ms/op	         1.000 requests/op	 1017266 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/gallery/fast/eager=true-10        	    3188	    467959 ns/op	    131072 body-bytes/op	         0.6518 cpu-ms/op	         1.000 requests/op	 1014645 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/gallery/fast/eager=true-10        	    3272	    364459 ns/op	    131072 body-bytes/op	         0.5805 cpu-ms/op	         1.000 requests/op	 1009550 B/op	      62 allocs/op
+BenchmarkInspectionArtwork/gallery/fast/eager=false-10       	 1000000	      2177 ns/op	         0 body-bytes/op	         0.001687 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/fast/eager=false-10       	  944698	      1149 ns/op	         0 body-bytes/op	         0.001264 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/fast/eager=false-10       	 1000000	      1192 ns/op	         0 body-bytes/op	         0.001304 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/slow/eager=true-10        	      10	 101192729 ns/op	    131072 body-bytes/op	         0.7415 cpu-ms/op	         1.000 requests/op	 1032387 B/op	      63 allocs/op
+BenchmarkInspectionArtwork/gallery/slow/eager=true-10        	      10	 101450288 ns/op	    131072 body-bytes/op	         0.9333 cpu-ms/op	         1.000 requests/op	 1068924 B/op	      66 allocs/op
+BenchmarkInspectionArtwork/gallery/slow/eager=true-10        	      10	 101493262 ns/op	    131072 body-bytes/op	         1.002 cpu-ms/op	         1.000 requests/op	 1032928 B/op	      65 allocs/op
+BenchmarkInspectionArtwork/gallery/slow/eager=false-10       	 1000000	      1103 ns/op	         0 body-bytes/op	         0.001226 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/slow/eager=false-10       	 1000000	      1206 ns/op	         0 body-bytes/op	         0.001290 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/slow/eager=false-10       	  933769	      1802 ns/op	         0 body-bytes/op	         0.001671 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/missing/eager=true-10     	  313250	      3683 ns/op	         0 body-bytes/op	         0.004245 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/gallery/missing/eager=true-10     	  287748	      3517 ns/op	         0 body-bytes/op	         0.004126 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/gallery/missing/eager=true-10     	  338500	      3447 ns/op	         0 body-bytes/op	         0.004032 cpu-ms/op	         1.000 requests/op	    2955 B/op	      35 allocs/op
+BenchmarkInspectionArtwork/gallery/missing/eager=false-10    	 1000000	      1107 ns/op	         0 body-bytes/op	         0.001227 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/missing/eager=false-10    	 1000000	      1156 ns/op	         0 body-bytes/op	         0.001267 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+BenchmarkInspectionArtwork/gallery/missing/eager=false-10    	 1000000	      1184 ns/op	         0 body-bytes/op	         0.001297 cpu-ms/op	         0 requests/op	     624 B/op	       3 allocs/op
+PASS
+ok  	stash/internal/app	62.850s

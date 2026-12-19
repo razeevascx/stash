@@ -70,7 +70,7 @@ func action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var next *Job
-	var thumbnail string
+	var art *artwork
 	if op == "add" {
 		key := a.Inspection
 		if key == "" {
@@ -99,9 +99,13 @@ func action(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		thumbnail = p.Thumb
+		art = p.art
 		next = newJob(time.Now(), 0, a.URL, p.Title, a.Mode, a.Options)
 		next.password, next.Protected = a.Password, p.protected
+		if p.direct && a.Mode == "best" {
+			next.DirectMP4 = true
+			next.genericUntil = p.genericUntil
+		}
 	} else {
 		for i, j := range jobs {
 			if j.ID != a.ID {
@@ -149,11 +153,9 @@ func action(w http.ResponseWriter, r *http.Request) {
 		fail("Already downloaded. Download another copy?")
 		return
 	}
-	if op == "add" {
-		next.Cover = saveCover(next.ID, thumbnail)
-	}
 	before := *next
 	if op == "retry" {
+		next.genericUntil = time.Time{}
 		next.Submitted = time.Now().UnixNano()
 		next.Status = "queued"
 	}
@@ -165,14 +167,14 @@ func action(w http.ResponseWriter, r *http.Request) {
 	next.ETA = 0
 	if save(next) != nil {
 		*next = before
-		if op == "add" && next.Cover {
-			os.Remove(filepath.Join("state", "cover-"+next.ID))
-		}
 		fail("Could not save download. Check storage and retry.")
 		return
 	}
 	if op == "add" {
 		jobs = append(jobs, next)
+		if art != nil {
+			go art.attach(next)
+		}
 	} else {
 		for i, j := range jobs {
 			if j == next {

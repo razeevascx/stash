@@ -1,0 +1,60 @@
+=== RUN   TestLocalWorkload
+    workload_test.go:299: scenario=changed requests=3 elapsed=1.009710084s
+    workload_test.go:299: scenario=same requests=3 elapsed=713.716875ms
+    workload_test.go:299: scenario=expired requests=3 elapsed=1.053251166s
+    workload_test.go:299: scenario=fresh requests=2 elapsed=640.06425ms
+    workload_test.go:299: scenario=audio requests=2 elapsed=1.136286209s
+    workload_test.go:357: two concurrent flat entries requests=4
+--- PASS: TestLocalWorkload (7.00s)
+PASS
+ok  	stash/internal/app	7.170s
+=== RUN   TestLocalWorkload
+    workload_test.go:299: scenario=changed requests=4 elapsed=1.10985525s
+    workload_test.go:299: scenario=same requests=4 elapsed=792.786458ms
+    workload_test.go:299: scenario=expired requests=4 elapsed=1.109677625s
+    workload_test.go:299: scenario=fresh requests=3 elapsed=712.889ms
+    workload_test.go:299: scenario=audio requests=3 elapsed=1.224140791s
+    workload_test.go:357: two concurrent flat entries requests=6
+--- PASS: TestLocalWorkload (7.50s)
+PASS
+ok  	stash/internal/app	7.667s
+=== RUN   TestLocalWorkload
+    workload_test.go:299: scenario=changed requests=4 elapsed=1.123034208s
+    workload_test.go:299: scenario=same requests=4 elapsed=798.494417ms
+    workload_test.go:299: scenario=expired requests=4 elapsed=1.337847167s
+    workload_test.go:299: scenario=fresh requests=3 elapsed=827.06225ms
+    workload_test.go:299: scenario=audio requests=3 elapsed=3.6918015s
+    workload_test.go:357: two concurrent flat entries requests=6
+--- PASS: TestLocalWorkload (11.90s)
+PASS
+ok  	stash/internal/app	12.069s
+=== RUN   TestLocalWorkload
+    workload_test.go:299: scenario=changed requests=3 elapsed=1.036309167s
+    workload_test.go:299: scenario=same requests=3 elapsed=721.610833ms
+    workload_test.go:299: scenario=expired requests=3 elapsed=1.016905s
+    workload_test.go:299: scenario=fresh requests=2 elapsed=652.269875ms
+    workload_test.go:299: scenario=audio requests=2 elapsed=1.1472975s
+    workload_test.go:357: two concurrent flat entries requests=4
+--- PASS: TestLocalWorkload (7.17s)
+PASS
+ok  	stash/internal/app	7.347s
+=== RUN   TestLocalWorkload
+    workload_test.go:299: scenario=changed requests=3 elapsed=1.020569625s
+    workload_test.go:299: scenario=same requests=3 elapsed=722.694458ms
+    workload_test.go:299: scenario=expired requests=3 elapsed=1.034706708s
+    workload_test.go:299: scenario=fresh requests=2 elapsed=639.912083ms
+    workload_test.go:299: scenario=audio requests=2 elapsed=1.148278416s
+    workload_test.go:357: two concurrent flat entries requests=4
+--- PASS: TestLocalWorkload (7.00s)
+PASS
+ok  	stash/internal/app	7.175s
+=== RUN   TestLocalWorkload
+    workload_test.go:299: scenario=changed requests=4 elapsed=1.106353167s
+    workload_test.go:299: scenario=same requests=4 elapsed=827.700041ms
+    workload_test.go:299: scenario=expired requests=4 elapsed=1.10121525s
+    workload_test.go:299: scenario=fresh requests=3 elapsed=708.951125ms
+    workload_test.go:299: scenario=audio requests=3 elapsed=1.223701583s
+    workload_test.go:357: two concurrent flat entries requests=6
+--- PASS: TestLocalWorkload (7.51s)
+PASS
+ok  	stash/internal/app	7.685s

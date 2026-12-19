@@ -15,7 +15,11 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[1], "gallery-dl") == 0) {
         path = "/usr/local/bin/gallery-dl";
         // The standalone archive loads shared libraries from its private temp directory.
-        if (access("/run/stash-gallery", W_OK) == 0 &&
+        const char *tmp = getenv("TMPDIR");
+        const char prefix[] = "/run/stash-gallery/job-";
+        if ((!tmp || strncmp(tmp, prefix, sizeof(prefix) - 1) != 0 ||
+             strchr(tmp + sizeof(prefix) - 1, '/')) &&
+            access("/run/stash-gallery", W_OK) == 0 &&
             setenv("TMPDIR", "/run/stash-gallery", 1) != 0)
             return 1;
     } else

@@ -1,0 +1,7 @@
+engine,scenario,checkpoint_bytes,exit,hash_matches
+native,resume,1047552,0,True
+native,changed,1047552,0,False
+native,drop,0,0,True
+aria2c,resume,10485760,0,True
+aria2c,changed,1048576,0,True
+aria2c,drop,0,0,True

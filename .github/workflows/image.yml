@@ -30,7 +30,7 @@ jobs:
             for tool in stash gallery-dl yt-dlp ffmpeg ffprobe; do
               command -v "$tool"
             done
-            if command -v python3 || command -v pip; then exit 1; fi
+            python3 -m pip check
             for tool in yt-dlp gallery-dl; do
               /opt/stash/guard "$tool" --version
             done
@@ -39,10 +39,10 @@ jobs:
             ffprobe -version
           '
 
-      - name: Verify standalone downloaders and aria2c offline
+      - name: Verify installed downloaders and aria2c offline
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/smoke" deploy/smoke.go
-          docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,noexec --tmpfs /run/stash-gallery:exec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=512m \
+          docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,noexec \
             --cap-drop ALL --security-opt no-new-privileges:true \
             -v "$RUNNER_TEMP/smoke:/smoke:ro" --entrypoint /smoke stash:local
 

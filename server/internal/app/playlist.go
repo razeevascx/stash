@@ -254,6 +254,10 @@ var previewSlots = make(chan struct{}, 6)
 func itemPreview(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	p, ok := lookup(id)
+	if ok && (p.Inspection == id || p.Playlist == id) && p.art != nil && r.PathValue("index") == "cover" {
+		sendImage(w, r, p.art.load(r.Context()))
+		return
+	}
 	i, err := strconv.Atoi(r.PathValue("index"))
 	if !ok || id != p.Playlist || err != nil || i < 0 || i >= len(p.Items) || p.Items[i].Unavailable {
 		http.NotFound(w, r)
@@ -274,7 +278,9 @@ func itemPreview(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		return
 	}
-	b := previewImage(r.Context(), link, 4<<20)
+	sendImage(w, r, previewImage(r.Context(), link, 4<<20))
+}
+func sendImage(w http.ResponseWriter, r *http.Request, b []byte) {
 	if b == nil {
 		http.NotFound(w, r)
 		return

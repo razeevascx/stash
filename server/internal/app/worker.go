@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -59,6 +59,9 @@ func captionChoices(manual, automatic tracks) []Caption {
 }
 
 type Preview struct {
+	art                  *artwork
+	direct               bool
+	genericUntil         time.Time
 	Inspection           string `json:",omitempty"`
 	Gallery, Truncated   bool
 	parent               string
@@ -78,6 +81,7 @@ type Preview struct {
 
 var cache = map[string]Preview{}
 var cacheMu sync.Mutex
+var inspectionTime atomic.Int64
 var inspection = make(chan bool, 3)
 
 func lookup(s string) (Preview, bool) {
@@ -140,14 +144,6 @@ func processGroup(cmd *exec.Cmd) {
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 }
-func thumb(ctx context.Context, s string) string {
-	b := previewImage(ctx, s, 512000)
-	if b == nil {
-		return ""
-	}
-	return "data:" + http.DetectContentType(b) + ";base64," + base64.StdEncoding.EncodeToString(b)
-}
-
 func previewImage(ctx context.Context, s string, limit int64) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -221,7 +217,8 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery,
 	}
 	select {
 	case inspection <- true:
-		defer func() { <-inspection }()
+		started := time.Now()
+		defer func() { inspectionTime.Add(time.Since(started).Milliseconds()); <-inspection }()
 	default:
 		return Preview{}, "Busy inspecting links. Try again shortly."
 	}
@@ -243,7 +240,7 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery,
 			return Preview{}, msg
 		}
 		if thumbnail {
-			p.Thumb = thumb(ctx, p.Items[0].source)
+			p.art = &artwork{link: p.Items[0].source}
 		}
 		return p, ""
 	}
@@ -310,11 +307,15 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery,
 
 	}
 	if p.Playlist == "" {
+		p.direct = !cookies && password == "" && info.directMP4(s)
+		if p.direct {
+			p.genericUntil = time.Now().Add(time.Minute)
+		}
 		p.HasThumbnail = info.Thumbnail != ""
 		p.Captions = captionChoices(info.Subtitles, info.Automatic)
 	}
-	if thumbnail {
-		p.Thumb = thumb(ctx, info.Thumbnail)
+	if thumbnail && info.Thumbnail != "" {
+		p.art = &artwork{link: info.Thumbnail}
 	}
 	return p, ""
 }
@@ -330,6 +331,9 @@ func sendPreview(w http.ResponseWriter, s string, p Preview) {
 		p.Inspection = rand.Text()
 		p.parent = s
 		s = p.Inspection
+	}
+	if p.art != nil {
+		p.Thumb = "api/preview/" + s + "/cover"
 	}
 	cache[s] = p
 	cacheMu.Unlock()
@@ -392,6 +396,19 @@ func (o DownloadOptions) valid(p Preview, mode string) bool {
 	}
 	return true
 }
+func (o DownloadOptions) httpEngine(mode string, aria bool) string {
+	if mode == "gallery" {
+		return "gallery-dl"
+	}
+	if o.Downloader == "aria2c" || o.Downloader == "native" {
+		return o.Downloader
+	}
+	if aria && !standalone(mode) {
+		return "aria2c"
+	}
+	return "native"
+}
+
 func (o DownloadOptions) args(mode string) []string {
 	args := format(mode)
 	if o.Codec != "" {
@@ -400,7 +417,7 @@ func (o DownloadOptions) args(mode string) []string {
 	if o.Bitrate != 0 {
 		args = append(args, "--audio-quality", strconv.Itoa(o.Bitrate)+"K")
 	}
-	if o.Downloader == "aria2c" || (o.Downloader == "" && !standalone(mode) && mode != "gallery" && ariaAvailable()) {
+	if o.httpEngine(mode, o.Downloader == "" && ariaAvailable()) == "aria2c" {
 		args = append(args, "--downloader", "http:aria2c", "--downloader-args", "aria2c:--no-conf=true --no-netrc=true --check-certificate=true --follow-metalink=false --follow-torrent=false")
 	}
 	if o.Sponsor {
@@ -485,6 +502,7 @@ func download(ctx context.Context, j *Job) {
 	defer func() {
 		mu.Lock()
 		defer mu.Unlock()
+		j.recordPhase(time.Now())
 		if message == "" {
 			j.Status = "complete"
 			j.password = ""
@@ -531,7 +549,7 @@ func download(ctx context.Context, j *Job) {
 			if !entry.Type().IsRegular() {
 				return
 			}
-			if !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".ytdl") && !strings.HasSuffix(name, ".aria2") {
+			if name != ".version" && !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".ytdl") && !strings.HasSuffix(name, ".aria2") {
 				if os.Remove(filepath.Join(dir, name)) != nil {
 					return
 				}
@@ -539,6 +557,19 @@ func download(ctx context.Context, j *Job) {
 		}
 	} else if err != nil {
 		return
+	}
+	resuming := false
+	var version directVersion
+	var directInput []byte
+	if j.DirectMP4 && j.Mode == "best" && !j.Protected && j.password == "" && !j.Options.Cookies {
+		var err error
+		version, err = checkCheckpoint(ctx, dir, j.Source)
+		if err != nil {
+			return
+		}
+		if _, err := os.Stat(filepath.Join(dir, "item.mp4.part")); err == nil {
+			resuming = true
+		}
 	}
 	var name string
 	if j.Mode == "gallery" {
@@ -560,7 +591,7 @@ func download(ctx context.Context, j *Job) {
 				downloadOptions.CaptionSource = "auto"
 			}
 		}
-		args := append(downloadOptions.args(j.Mode), "--continue", "--match-filters", "!playlist", "--abort-on-unavailable-fragments", "--no-mtime", "-o", "item.%(ext)s", "--no-simulate", "--newline", "--progress", "--progress-template", "download:D %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s", "--print", "before_dl:START", "--print", "post_process:PROCESS", "--print", "after_move:FILE %(filepath)j", "--", j.Source)
+		args := append(downloadOptions.args(j.Mode), "--continue", "--match-filters", "!playlist", "--abort-on-unavailable-fragments", "--no-mtime", "-o", "item.%(ext)s", "--no-simulate", "--newline", "--progress", "--progress-template", "download:D %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s", "--print", "before_dl:START", "--print", "post_process:PROCESS", "--print", "after_move:FILE %(filepath)j")
 		if j.Protected && j.password == "" {
 			message = "Password expired after restart. Add this link again."
 			return
@@ -569,12 +600,21 @@ func download(ctx context.Context, j *Job) {
 			message = "aria2c is unavailable on this server."
 			return
 		}
+		directInput = j.directInput(version, time.Now())
+		if directInput != nil {
+			args = append(args, "--load-info-json", "-")
+		} else {
+			args = append(args, "--", j.Source)
+		}
 		cmd, cleanup, err := authorizedTool(ctx, j.password, j.Options.Cookies, args...)
 		if err != nil {
 			message = err.Error()
 			return
 		}
 		defer cleanup()
+		if directInput != nil {
+			cmd.Stdin = bytes.NewReader(directInput)
+		}
 		cmd.Dir = dir
 		var errors limited
 		cmd.Stderr = &errors
@@ -596,7 +636,7 @@ func download(ctx context.Context, j *Job) {
 				continue
 			}
 			if line == "PROCESS" {
-				j.Status = "processing"
+				j.processing()
 			}
 			if len(fields) == 6 && fields[0] == "D" {
 				number := func(i int) float64 { v, _ := strconv.ParseFloat(fields[i], 64); return v }
@@ -632,6 +672,12 @@ func download(ctx context.Context, j *Job) {
 			}
 		}
 	}
+	if resuming {
+		if version.key == "" || version != resourceVersion(ctx, j.Source) {
+			message = "Source changed during resume. Retry to download a fresh copy."
+			return
+		}
+	}
 	kind, option, _ := strings.Cut(j.Mode, ":")
 	ext := filepath.Ext(name)
 	if kind == "ios" {
@@ -642,13 +688,17 @@ func download(ctx context.Context, j *Job) {
 		return
 	}
 	src := filepath.Join(dir, "item"+ext)
+	if directInput != nil && (ext != ".mp4" || !version.matches(src)) {
+		message = "Direct media changed. Inspect the link again."
+		return
+	}
 	if (!supported(name) && !(kind == "txt" && name == "item.txt")) || filepath.Base(name) != "item"+ext {
 		return
 	}
 	if j.Options.Start != "" || j.Options.End != "" {
 		mu.Lock()
 		if ctx.Err() == nil {
-			j.Status = "processing"
+			j.processing()
 		}
 		mu.Unlock()
 		if trimClip(ctx, src, j.Options) != nil {
@@ -670,7 +720,7 @@ func download(ctx context.Context, j *Job) {
 		title += "." + option
 	}
 	j.File = filepath.Join(j.Options.Folder, title+" ["+j.ID[:12]+"]"+ext)
-	j.Status = "processing"
+	j.processing()
 	if save(j) != nil {
 		mu.Unlock()
 		message = "Could not save progress. Check storage and retry."
@@ -698,6 +748,12 @@ func download(ctx context.Context, j *Job) {
 }
 
 type sourceInfo struct {
+	Cookies                                     string
+	Headers                                     map[string]json.RawMessage `json:"http_headers"`
+	Direct                                      bool
+	URL, Ext                                    string
+	Original                                    string `json:"original_url"`
+	Webpage                                     string `json:"webpage_url"`
 	Entries                                     []rawEntry
 	Subtitles                                   tracks
 	Automatic                                   tracks `json:"automatic_captions"`
@@ -705,9 +761,11 @@ type sourceInfo struct {
 	Type                                        string `json:"_type"`
 	Duration, Filesize, Filesize_approx         float64
 	Formats                                     []struct {
-		Height                    int
-		Filesize, Filesize_approx float64
-		Vcodec, Acodec            string
+		URL, Ext, Protocol, Cookies string
+		Headers                     map[string]json.RawMessage `json:"http_headers"`
+		Height                      int
+		Filesize, Filesize_approx   float64
+		Vcodec, Acodec              string
 	}
 }
 
