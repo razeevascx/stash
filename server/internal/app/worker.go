@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -58,6 +59,7 @@ func captionChoices(manual, automatic tracks) []Caption {
 }
 
 type Preview struct {
+	Inspection           string `json:",omitempty"`
 	Gallery, Truncated   bool
 	parent               string
 	protected            bool
@@ -82,6 +84,17 @@ func lookup(s string) (Preview, bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	p, ok := cache[s]
+	// Older clients send only a URL. Accept it only when unambiguous.
+	if !ok && strings.Contains(s, "://") {
+		for _, v := range cache {
+			if v.Inspection != "" && v.parent == s && time.Now().Before(v.expires) {
+				if ok {
+					return Preview{}, false
+				}
+				p, ok = v, true
+			}
+		}
+	}
 	return p, ok && time.Now().Before(p.expires)
 }
 func (p Preview) valid(m string) bool {
@@ -188,7 +201,7 @@ func summary(s string) string {
 	return "Media unavailable. Check the link or try again later."
 }
 func inspect(w http.ResponseWriter, r *http.Request, s, password string, cookies, gallery bool) {
-	p, msg := inspectSource(r.Context(), s, password, cookies, gallery)
+	p, msg := inspectSource(r.Context(), s, password, cookies, gallery, true)
 	if msg != "" {
 		http.Error(w, msg, 400)
 		return
@@ -199,7 +212,7 @@ func inspect(w http.ResponseWriter, r *http.Request, s, password string, cookies
 	sendPreview(w, s, p)
 }
 
-func inspectSource(parent context.Context, s, password string, cookies, gallery bool) (Preview, string) {
+func inspectSource(parent context.Context, s, password string, cookies, gallery, thumbnail bool) (Preview, string) {
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 
@@ -228,6 +241,9 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery 
 				msg = videoError
 			}
 			return Preview{}, msg
+		}
+		if thumbnail {
+			p.Thumb = thumb(ctx, p.Items[0].source)
 		}
 		return p, ""
 	}
@@ -297,7 +313,9 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery 
 		p.HasThumbnail = info.Thumbnail != ""
 		p.Captions = captionChoices(info.Subtitles, info.Automatic)
 	}
-	p.Thumb = thumb(ctx, info.Thumbnail)
+	if thumbnail {
+		p.Thumb = thumb(ctx, info.Thumbnail)
+	}
 	return p, ""
 }
 func sendPreview(w http.ResponseWriter, s string, p Preview) {
@@ -307,6 +325,11 @@ func sendPreview(w http.ResponseWriter, s string, p Preview) {
 			delete(cache, k)
 			break
 		}
+	}
+	if p.Playlist == "" {
+		p.Inspection = rand.Text()
+		p.parent = s
+		s = p.Inspection
 	}
 	cache[s] = p
 	cacheMu.Unlock()
@@ -479,12 +502,10 @@ func download(ctx context.Context, j *Job) {
 		}
 		j.Error = message
 		if j.Status == "complete" {
-			if err := finishJob(j); err != nil {
-				panic("cannot finalize file")
-			}
+			waitForStorage(j, func() error { return finishJob(j) })
 			jobs = slices.DeleteFunc(jobs, func(candidate *Job) bool { return candidate == j })
 		} else {
-			save(j)
+			waitForStorage(j, func() error { return save(j) })
 		}
 		if j.Status != "paused" {
 			if j.Status != "complete" || !temporary {
@@ -644,13 +665,17 @@ func download(ctx context.Context, j *Job) {
 		mu.Unlock()
 		return
 	}
-	title := clean(j.Title)
+	title := outputTitle(j.Title)
 	if captionFormat(kind) {
 		title += "." + option
 	}
 	j.File = filepath.Join(j.Options.Folder, title+" ["+j.ID[:12]+"]"+ext)
 	j.Status = "processing"
-	save(j)
+	if save(j) != nil {
+		mu.Unlock()
+		message = "Could not save progress. Check storage and retry."
+		return
+	}
 	if temporary {
 		// Keep the private staging file alive until delivery finishes, without holding the queue lock.
 		reply, name, title := *j.Telegram, j.File, j.Title

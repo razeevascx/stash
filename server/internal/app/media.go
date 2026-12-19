@@ -1,6 +1,7 @@
 package app
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"io/fs"
@@ -44,7 +45,7 @@ func walkMedia(id string, visit func(File)) {
 			}
 			return nil
 		}
-		if d.IsDir() || !supported(name) || strings.Contains(name, ".part.") || strings.Contains(name, ".temp.") || strings.Contains(name, ".tmp.") {
+		if d.IsDir() || !supported(name) || temporaryName(name) {
 			return nil
 		}
 		rel, err := filepath.Rel(media, path)
@@ -65,7 +66,7 @@ func walkMedia(id string, visit func(File)) {
 	})
 }
 
-const mediaTitles = "SELECT path,title,coalesce(cover,'') FROM titles LEFT JOIN media_info USING(path)"
+const mediaTitles = "SELECT path,coalesce(title,''),coalesce(cover,'') FROM titles FULL OUTER JOIN media_info USING(path)"
 
 func library() []File {
 	type metadata struct{ title, cover string }
@@ -97,6 +98,10 @@ func findMedia(id string) (File, bool) {
 }
 
 func files(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" {
+		mu.Lock()
+		defer mu.Unlock()
+	}
 	f, ok := findMedia(r.PathValue("id"))
 	if !ok {
 		http.NotFound(w, r)
@@ -104,7 +109,10 @@ func files(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" || r.URL.Query().Has("save") {
 		var path string
-		_ = db.QueryRow(mediaTitles+" WHERE path=?", f.Name).Scan(&path, &f.Title, &f.Cover)
+		if err := db.QueryRow(mediaTitles+" WHERE path=?", f.Name).Scan(&path, &f.Title, &f.Cover); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "Could not read file metadata.", 500)
+			return
+		}
 	}
 	root, e := os.OpenRoot(media)
 	if e != nil {
@@ -113,16 +121,8 @@ func files(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	if r.Method == "POST" {
-		mu.Lock()
-		defer mu.Unlock()
-		if root.Remove(f.Name) != nil {
-			http.Error(w, "Could not delete file.", 409)
-		} else {
-			db.Exec("DELETE FROM titles WHERE path=?", f.Name)
-			db.Exec("DELETE FROM media_info WHERE path=?", f.Name)
-			if f.Cover != "" {
-				os.Remove(filepath.Join("state", "cover-"+f.Cover))
-			}
+		if err := deleteMedia(root, f); err != nil {
+			http.Error(w, "Could not finish deleting file. Check storage.", 409)
 		}
 		return
 	}
@@ -221,6 +221,9 @@ func renameTitle(id, title string) error {
 	if tx.Commit() != nil {
 		return failure
 	}
+	if path != "" {
+		libraryRevision.Add(1)
+	}
 	if job != nil {
 		job.Title = title
 	}
@@ -230,6 +233,81 @@ func renameTitle(id, title string) error {
 func validateTitle(title string) error {
 	if title == "" || clean(title) != title {
 		return errors.New("Use a name of up to 170 bytes without path or reserved characters.")
+	}
+	return nil
+}
+
+func temporaryName(lower string) bool {
+	return strings.Contains(lower, ".part.") || strings.Contains(lower, ".temp.") || strings.Contains(lower, ".tmp.")
+}
+
+func outputTitle(title string) string {
+	title = clean(title)
+	lower := strings.ToLower(title)
+	if strings.HasPrefix(lower, "metube.") || temporaryName(lower) {
+		return strings.ReplaceAll(title, ".", "-")
+	}
+	return title
+}
+
+// Record the intent before unlinking. A failed commit can then be repaired
+// after restart, including when the file had no title.
+func deleteMedia(root *os.Root, f File) error {
+	if _, err := db.Exec("INSERT OR REPLACE INTO deletions VALUES(?,?)", f.Name, f.Cover); err != nil {
+		return err
+	}
+	if err := root.Remove(f.Name); err != nil {
+		return err
+	}
+	libraryRevision.Add(1)
+	return finishDeletion(f)
+}
+
+func finishDeletion(f File) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, query := range []string{"DELETE FROM titles WHERE path=?", "DELETE FROM media_info WHERE path=?", "DELETE FROM deletions WHERE path=?"} {
+		if _, err = tx.Exec(query, f.Name); err != nil {
+			return err
+		}
+	}
+	if f.Cover != "" {
+		if err = os.Remove(filepath.Join("state", "cover-"+f.Cover)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func recoverDeletions() error {
+	rows, err := db.Query("SELECT path,cover FROM deletions")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var files []File
+	for rows.Next() {
+		var f File
+		if err = rows.Scan(&f.Name, &f.Cover); err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, f := range files {
+		if _, err = os.Lstat(filepath.Join(media, f.Name)); os.IsNotExist(err) {
+			err = finishDeletion(f)
+		} else if err == nil {
+			_, err = db.Exec("DELETE FROM deletions WHERE path=?", f.Name)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

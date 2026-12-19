@@ -3,7 +3,7 @@ import { isCancellable, isPausable, isRetryable } from "./queue";
 import { Download, X } from "lucide-react";
 import type { useBatch } from "./useBatch";
 import { useState } from "react";
-import { post } from "./post";
+import { postBatch } from "./post";
 import { toast } from "./hangry/components/toast-store";
 
 type Row = { ID: string; Title: string; Status?: string; Disabled?: boolean };
@@ -38,21 +38,13 @@ export function BatchActions({
           )
             return;
           setWorking(true);
-          let success = 0,
-            error = "";
-          for (const { ID } of targets) {
-            try {
-              await post("api/" + op, { ID });
-              success++;
-            } catch (e) {
-              error ||= (e as Error).message;
-            }
-          }
+          const { failed, reason: error } = await postBatch(op, targets);
+          const success = targets.length - failed.size;
           const summary = success + " of " + targets.length + " updated";
           if (error) toast.warning(summary, { description: error });
           else toast.success(summary);
           setWorking(false);
-          setIds(undefined);
+          setIds(ids && failed.size ? failed : undefined);
         }}
       >
         {label}

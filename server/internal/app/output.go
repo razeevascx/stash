@@ -161,7 +161,7 @@ func publish(j *Job, src string) error {
 				e = errors.New("invalid chapter")
 				break
 			}
-			dest := strings.TrimSuffix(j.File, filepath.Ext(src)) + fmt.Sprintf(" - Chapter %03d", i+1) + filepath.Ext(src)
+			dest := chapterName(j.File, i)
 			if e = root.Link(strings.TrimPrefix(name, media+"/"), dest); e != nil {
 				break
 			}
@@ -177,4 +177,41 @@ func publish(j *Job, src string) error {
 		}
 	}
 	return e
+}
+
+func chapterName(file string, i int) string {
+	ext := filepath.Ext(file)
+	return strings.TrimSuffix(file, ext) + fmt.Sprintf(" - Chapter %03d", i+1) + ext
+}
+
+func rollbackChapters(j *Job) error {
+	root, err := os.OpenRoot(media)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	chapters, err := filepath.Glob(filepath.Join(stage, j.ID, "chapter-*.?*"))
+	if err != nil {
+		return err
+	}
+	for i, name := range chapters {
+		dest := chapterName(j.File, i)
+		published, err := root.Lstat(dest)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		staged, err := os.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if staged.Mode().IsRegular() && os.SameFile(staged, published) {
+			if err = root.Remove(dest); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

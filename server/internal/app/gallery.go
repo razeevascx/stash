@@ -195,7 +195,7 @@ func inspectGallery(ctx context.Context, s string, cookies, generic bool) (Previ
 	if (err != nil && !p.Truncated) || len(p.Items) == 0 {
 		return p, "No downloadable images found. Check the link and site access."
 	}
-	p.Thumb = thumb(ctx, p.Items[0].source)
+
 	return p, ""
 }
 

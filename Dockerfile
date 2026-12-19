@@ -5,7 +5,7 @@ WORKDIR /app/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY web/ ./
-RUN bun run build
+RUN bun test && bun run lint && bun run build
 
 FROM golang:1.27.5-bookworm AS server
 WORKDIR /app

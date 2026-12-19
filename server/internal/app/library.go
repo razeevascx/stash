@@ -59,12 +59,18 @@ func finishJob(j *Job) error {
 			}
 		}
 	}
+	if r := j.Telegram; r != nil {
+		if _, err = tx.Exec("INSERT OR REPLACE INTO deliveries VALUES(?,?,?,?,?,?)", j.ID, r.Session, r.Message, r.Loading, j.File, j.Title); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec("DELETE FROM jobs WHERE id=?", j.ID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	libraryRevision.Add(1)
 	if os.IsNotExist(statErr) && cover != "" {
 		os.Remove(filepath.Join("state", "cover-"+cover))
 	}

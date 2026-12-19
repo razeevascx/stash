@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -37,33 +38,37 @@ const maxBatch = 50 // maximum files per message
 
 // pending counts unfinished jobs per loading message (guarded by botMu), so the
 // loading message is removed only when the last item of a batch is done.
-var pending = map[int64]int{}
+type loadingKey struct {
+	session string
+	id      int64
+}
 
-func pendingAdd(id int64, delta int) {
-	if id == 0 {
+func (r telegramReply) key() loadingKey { return loadingKey{r.Session, r.Loading} }
+
+var pending = map[loadingKey]int{}
+
+func pendingAdd(key loadingKey, delta int) {
+	if key.id == 0 {
 		return
 	}
 	botMu.Lock()
 	defer botMu.Unlock()
-	pending[id] += delta
-	if pending[id] <= 0 {
-		delete(pending, id)
-	}
+	pending[key] += delta
 }
 
 // pendingDone records one finished job and reports whether the batch is complete.
-func pendingDone(id int64) bool {
-	if id == 0 {
+func pendingDone(key loadingKey) bool {
+	if key.id == 0 {
 		return false
 	}
 	botMu.Lock()
 	defer botMu.Unlock()
-	n, ok := pending[id]
+	n, ok := pending[key]
 	if !ok || n <= 1 {
-		delete(pending, id)
+		delete(pending, key)
 		return true
 	}
-	pending[id] = n - 1
+	pending[key] = n - 1
 	return false
 }
 
@@ -99,9 +104,18 @@ func startTelegram() {
 	data, err := os.ReadFile(telegramPath)
 	var c botConfig
 	if err == nil && json.Unmarshal(data, &c) == nil && tokenPattern.MatchString(c.Token) && c.Session != "" {
+		var offset int64
+		if err := db.QueryRow("SELECT offset FROM bot_checkpoint WHERE session=?", c.Session).Scan(&offset); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Fatal("Cannot read bot checkpoint")
+		}
+		c.Offset = max(c.Offset, offset)
+		recovered := resumeDeliveries(c.Session)
 		botMu.Lock()
 		runBot(c)
 		botMu.Unlock()
+		for _, j := range recovered {
+			notifyTelegram(j)
+		}
 	}
 }
 func runBot(c botConfig) {
@@ -185,6 +199,7 @@ func telegramSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if bot != nil {
 			bot.cancel()
+			clear(pending)
 			bot = nil
 		}
 	case "connect":
@@ -269,16 +284,23 @@ func (b *telegramBot) poll(c botConfig) {
 			if b.ctx.Err() != nil {
 				return
 			}
+			if !b.receive(u) {
+				select {
+				case <-b.ctx.Done():
+					return
+				case <-time.After(5 * time.Second):
+				}
+				break
+			}
 			c.Offset = u.ID + 1
-			b.receive(u)
 		}
 	}
 }
 
-func (b *telegramBot) receive(u telegramUpdate) {
+func (b *telegramBot) receive(u telegramUpdate) bool {
 	m := u.Message
 	if m.Chat.Type != "private" || m.From.Bot || m.From.ID != m.Chat.ID || m.Chat.ID <= 0 || m.Text == "" {
-		return
+		return true
 	}
 	text := strings.TrimSpace(m.Text)
 	botMu.Lock()
@@ -296,7 +318,37 @@ func (b *telegramBot) receive(u telegramUpdate) {
 			r.Chat = m.Chat.ID // c.Chat is still 0 here
 			telegramMessage(b.ctx, r, m.ID, "Pairing link expired or invalid. Get a fresh link in Stash settings.")
 		}
-		return
+		return true
+	}
+	links := telegramLinks(text)
+	if !pairing && len(links) > 0 {
+		botMu.Unlock()
+		reply := telegramReply{Temporary: c.Temporary, Session: c.Session, Message: m.ID, Loading: telegramSend(b.ctx, c, m.ID, loadingText)}
+		entries, notice := telegramEntries(b.ctx, links, inspectPost(false))
+		if len(entries) > 0 {
+			problem := commitTelegram(b.ctx, entries, reply, u.ID+1)
+			if problem == queueWriteError {
+				telegramDelete(b.ctx, c, reply.Loading)
+				return false
+			}
+			if problem == queued {
+				botMu.Lock()
+				b.config.Offset = u.ID + 1
+				botMu.Unlock()
+				if notice != "" {
+					telegramMessage(b.ctx, c, m.ID, notice)
+				}
+				return true
+			}
+			notice = problem
+		}
+		telegramFinish(b.ctx, c, reply, notice)
+		botMu.Lock()
+		c = b.config
+		if b.ctx.Err() != nil {
+			botMu.Unlock()
+			return false
+		}
 	}
 	c.Offset = u.ID + 1
 	saved := storeBot(c)
@@ -304,32 +356,15 @@ func (b *telegramBot) receive(u telegramUpdate) {
 		b.config = c
 	}
 	botMu.Unlock()
-	if !saved {
-		return
+	if !saved || (!pairing && len(links) > 0) {
+		return saved
 	}
 	msg := "Send public links or playlists, one link per line (up to 50 files). Files over 50 MB stay in your Stash library."
 	if c.Temporary {
 		msg = "Send public links or playlists, one link per line (up to 50 files). Files are temporary and deleted after the upload attempt. Maximum size: 50 MB."
 	}
-	if !pairing {
-		if links := telegramLinks(text); len(links) > 0 {
-			reply := telegramReply{Temporary: c.Temporary, Session: c.Session, Message: m.ID, Loading: telegramSend(b.ctx, c, m.ID, loadingText)}
-			entries, notice := telegramEntries(b.ctx, links, func(ctx context.Context, link string) (Preview, string) {
-				return inspectSource(ctx, link, "", false, false)
-			})
-			if len(entries) == 0 {
-				telegramFinish(b.ctx, c, reply, notice)
-				return
-			}
-			if problem := queueTelegram(b.ctx, entries, reply); problem != queued {
-				telegramFinish(b.ctx, c, reply, problem)
-			} else if notice != "" {
-				telegramMessage(b.ctx, c, m.ID, notice)
-			}
-			return
-		}
-	}
 	telegramMessage(b.ctx, c, m.ID, msg)
+	return true
 }
 
 func telegramLinks(text string) []string {
@@ -346,7 +381,7 @@ type telegramEntry struct{ link, title, mode string }
 
 // Expand only photo posts inside playlists. Ordinary video items already have
 // a download URL and must not trigger recursive playlist inspection.
-func telegramEntries(parent context.Context, links []string, inspect func(context.Context, string) (Preview, string)) ([]telegramEntry, string) {
+func telegramEntries(parent context.Context, links []string, inspect sourceInspector) ([]telegramEntry, string) {
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
 	var entries []telegramEntry
@@ -355,23 +390,50 @@ func telegramEntries(parent context.Context, links []string, inspect func(contex
 	checked := outbound.CheckedHosts{}
 	const limit = "Reached the 50-file limit. Send remaining posts separately."
 	const skipped = "Some items were unavailable and were skipped."
-	var expand func(string, bool)
-	expand = func(link string, nested bool) {
-		if seen[link] || notice == limit {
-			return
+	mu.Lock()
+	used := activeSources("")
+	mu.Unlock()
+	add := func(group []playlistItem, mode string) bool {
+		var fresh []telegramEntry
+		for _, item := range group {
+			if item.Unavailable || item.source == "" {
+				notice = skipped
+				continue
+			}
+			if used[item.source] {
+				continue
+			}
+			if len(entries)+len(fresh) >= maxBatch {
+				notice = limit
+				return false
+			}
+			if checked.Check(ctx, item.source) != nil {
+				notice = skipped
+				continue
+			}
+			used[item.source] = true
+			fresh = append(fresh, telegramEntry{item.source, item.Title, item.downloadMode(mode)})
 		}
-		if len(entries) >= maxBatch {
-			notice = limit
-			return
+		entries = append(entries, fresh...)
+		return true
+	}
+outer:
+	for _, link := range links {
+		if ctx.Err() != nil {
+			notice = skipped
+			break
+		}
+		if seen[link] || used[link] {
+			continue
 		}
 		seen[link] = true
-		p, err := inspect(ctx, link)
-		if err != "" {
+		p, msg := inspect(ctx, link)
+		if msg != "" {
 			notice = skipped
-			if !nested && len(links) == 1 {
-				notice = err
+			if len(links) == 1 {
+				notice = msg
 			}
-			return
+			continue
 		}
 		mode := "best"
 		if p.Gallery {
@@ -379,54 +441,40 @@ func telegramEntries(parent context.Context, links []string, inspect func(contex
 		} else if !p.Video {
 			mode = "audio"
 		}
-		if !p.valid(mode) || (nested && !p.Gallery) {
+		if !p.valid(mode) {
 			notice = skipped
-			return
+			continue
+		}
+		if tiktokPhoto(link) && p.Gallery {
+			if !add(p.Items, mode) {
+				break
+			}
+			continue
 		}
 		if !p.Gallery && p.Playlist == "" {
-			entries = append(entries, telegramEntry{link, p.Title, mode})
-			return
-		}
-		// Keep a photo post and its soundtrack together at the batch boundary.
-		if tiktokPhoto(link) && len(entries)+len(p.Items) > maxBatch {
-			notice = limit
-			return
+			p.Items = []playlistItem{{source: link, Title: p.Title}}
 		}
 		for _, item := range p.Items {
-			if notice == limit {
-				return
-			}
 			if ctx.Err() != nil {
 				notice = skipped
-				return
+				break outer
 			}
-			if len(entries) >= maxBatch {
-				notice = limit
-				return
+			if !p.Gallery && !item.Unavailable && tiktokPhoto(item.source) {
+				if seen[item.source] || used[item.source] {
+					continue
+				}
+				seen[item.source] = true
+				group, msg := photoItems(ctx, item, inspect)
+				if msg != "" {
+					notice = skipped
+					continue
+				}
+				if !add(group, "gallery") {
+					break outer
+				}
+			} else if !add([]playlistItem{item}, mode) {
+				break outer
 			}
-			if item.Unavailable || item.source == "" {
-				notice = skipped
-				continue
-			}
-			if !p.Gallery && tiktokPhoto(item.source) {
-				expand(item.source, true)
-				continue
-			}
-			if checked.Check(ctx, item.source) != nil {
-				notice = skipped
-				continue
-			}
-			entries = append(entries, telegramEntry{item.source, item.Title, item.downloadMode(mode)})
-		}
-	}
-	for _, link := range links {
-		if ctx.Err() != nil {
-			notice = skipped
-			break
-		}
-		expand(link, false)
-		if notice == limit {
-			break
 		}
 	}
 	if len(entries) == 0 && (notice == "" || notice == skipped) {
@@ -435,51 +483,81 @@ func telegramEntries(parent context.Context, links []string, inspect func(contex
 	return entries, notice
 }
 
-func queueTelegram(ctx context.Context, entries []telegramEntry, reply telegramReply) string {
-	// Register the batch first so a fast job can't finish before it is counted.
-	pendingAdd(reply.Loading, len(entries))
-	n, problem := func() (int, string) {
-		mu.Lock()
-		defer mu.Unlock()
-		if ctx.Err() != nil {
-			return 0, ""
-		}
-		if free() < reserve {
-			return 0, low
-		}
-		active := activeSources("")
-		batch := make([]*Job, 0, len(entries))
-		now := time.Now()
-		var options DownloadOptions
-		if !reply.Temporary {
-			options.Folder = "Telegram"
-		}
-		for i, e := range entries {
-			if active[e.link] {
-				continue
-			}
-			active[e.link] = true
-			r := reply
-			j := newJob(now, i, e.link, clean(e.title), e.mode, options)
-			j.Telegram = &r
-			batch = append(batch, j)
-		}
-		if len(batch) == 0 {
-			return 0, "This link is already in the queue."
-		}
-		if err := enqueueBatch(batch); err != nil {
-			return 0, "Could not save the download."
-		}
-		return len(batch), ""
-	}()
-	// Release the slots for items that were not queued.
-	if n < len(entries) {
-		pendingAdd(reply.Loading, n-len(entries))
+const queueWriteError = "Could not save the download."
+
+func commitTelegram(ctx context.Context, entries []telegramEntry, reply telegramReply, offset int64) string {
+	mu.Lock()
+	defer mu.Unlock()
+	if ctx.Err() != nil {
+		return ""
 	}
-	if n == 0 {
-		return problem
+	if free() < reserve {
+		return low
 	}
+	active := activeSources("")
+	batch := make([]*Job, 0, len(entries))
+	now := time.Now()
+	var options DownloadOptions
+	if !reply.Temporary {
+		options.Folder = "Telegram"
+	}
+	for i, e := range entries {
+		if active[e.link] {
+			continue
+		}
+		active[e.link] = true
+		r := reply
+		j := newJob(now, i, e.link, clean(e.title), e.mode, options)
+		j.Telegram = &r
+		batch = append(batch, j)
+	}
+	if len(batch) == 0 {
+		return "This link is already in the queue."
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return queueWriteError
+	}
+	defer tx.Rollback()
+	if offset > 0 {
+		if _, err = tx.Exec("INSERT OR REPLACE INTO bot_checkpoint VALUES(?,?)", reply.Session, offset); err != nil {
+			return queueWriteError
+		}
+	}
+	if writeJobs(tx, batch) != nil || ctx.Err() != nil || tx.Commit() != nil {
+		return queueWriteError
+	}
+	pendingAdd(reply.key(), len(batch))
+	jobs = append(jobs, batch...)
+	signal()
 	return queued
+}
+
+func resumeDeliveries(session string) []*Job {
+	for _, j := range jobs {
+		if r := j.Telegram; r != nil && r.Session == session && j.active() {
+			pendingAdd(r.key(), 1)
+		}
+	}
+	rows, err := db.Query("SELECT id,message,loading,path,title FROM deliveries WHERE session=?", session)
+	if err != nil {
+		log.Fatal("Cannot read pending uploads")
+	}
+	defer rows.Close()
+	var recovered []*Job
+	for rows.Next() {
+		r := &telegramReply{Session: session}
+		j := &Job{Telegram: r, Status: "complete"}
+		if rows.Scan(&j.ID, &r.Message, &r.Loading, &j.File, &j.Title) != nil {
+			log.Fatal("Invalid pending upload")
+		}
+		pendingAdd(r.key(), 1)
+		recovered = append(recovered, j)
+	}
+	if rows.Err() != nil {
+		log.Fatal("Cannot restore pending uploads")
+	}
+	return recovered
 }
 
 func replyParams(id int64) map[string]any {
@@ -522,7 +600,15 @@ var uploads = make(chan struct{}, 2)
 
 func notifyTelegram(j *Job) {
 	if j.Telegram != nil {
-		go deliverTelegram(context.Background(), *j.Telegram, j.Status, j.File, j.Title, "")
+		id, r, status, name, title, store := j.ID, *j.Telegram, j.Status, j.File, j.Title, db
+		go func() {
+			deliverTelegram(context.Background(), r, status, name, title, "")
+			if status == "complete" && !r.Temporary {
+				if _, err := store.Exec("DELETE FROM deliveries WHERE id=? AND session=?", id, r.Session); err != nil {
+					log.Print("Could not acknowledge Telegram delivery")
+				}
+			}
+		}()
 	}
 }
 
@@ -562,7 +648,7 @@ func deliverTelegram(jobCtx context.Context, r telegramReply, status, name, titl
 		}
 		telegramMessage(b.ctx, c, r.Message, msg)
 	}
-	if pendingDone(r.Loading) {
+	if pendingDone(r.key()) {
 		telegramDelete(b.ctx, c, r.Loading)
 	}
 }

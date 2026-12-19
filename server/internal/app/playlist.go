@@ -30,6 +30,7 @@ type playlistItem struct {
 	Title       string
 	Duration    float64
 	Unavailable bool
+	photoParent string
 	source      string
 	thumbnail   string
 }
@@ -38,7 +39,49 @@ func (item playlistItem) downloadMode(mode string) string {
 	if item.Audio {
 		return "audio"
 	}
+	if item.photoParent != "" {
+		return "gallery"
+	}
 	return mode
+}
+
+type sourceInspector func(context.Context, string) (Preview, string)
+
+// Resolve only nested photo posts. Never recurse into another playlist.
+func photoItems(ctx context.Context, item playlistItem, inspect sourceInspector) ([]playlistItem, string) {
+	p, msg := inspect(ctx, item.source)
+	if msg != "" {
+		return nil, msg
+	}
+	if !p.Gallery || p.Truncated || len(p.Items) == 0 || len(p.Items) > maxGalleryItems {
+		return nil, "Could not resolve the full photo post."
+	}
+	out := make([]playlistItem, 0, len(p.Items))
+	for _, child := range p.Items {
+		child.photoParent = item.source
+		if item.Title != "" {
+			child.Title = clean(item.Title + " - " + child.Title)
+		}
+		out = append(out, child)
+	}
+	return out, ""
+}
+
+func inspectPost(cookies bool) sourceInspector {
+	return func(ctx context.Context, link string) (Preview, string) {
+		return inspectSource(ctx, link, "", cookies, false, false)
+	}
+}
+
+func (item playlistItem) options(o DownloadOptions) DownloadOptions {
+	if item.photoParent != "" {
+		return DownloadOptions{Cookies: o.Cookies, Folder: o.Folder, Prefix: o.Prefix, Paused: o.Paused, Rate: o.Rate}
+	}
+	if item.Audio {
+		o.ImageFormat = ""
+		o.ImageSize = 0
+	}
+	return o
 }
 
 func playlistPreview(parent string, p *Preview, entries []rawEntry) bool {
@@ -85,7 +128,7 @@ func playlistPreview(parent string, p *Preview, entries []rawEntry) bool {
 	return true
 }
 
-func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indices []int, titles map[int]string, options DownloadOptions, password string, confirm bool) {
+func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indices []int, titles map[int]string, options DownloadOptions, password string, confirm, skipExisting bool) {
 	fail := func(msg string) { http.Error(w, msg, http.StatusConflict) }
 	p, ok := lookup(id)
 	if !ok || p.Playlist != id || !p.valid(mode) {
@@ -120,13 +163,38 @@ func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indice
 		selected[i] = true
 	}
 	// Resolve outside the queue lock. Every proxy connection checks DNS again.
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	checked := outbound.CheckedHosts{}
-	for i := range selected {
-		if checked.Check(ctx, p.Items[i].source) != nil {
-			fail(outbound.Denied)
-			return
+	var items []playlistItem
+	seen := map[string]bool{}
+	for i, item := range p.Items {
+		if !selected[i] || seen[item.source] {
+			continue
+		}
+		seen[item.source] = true
+		if title, ok := titles[i]; ok {
+			item.Title = title
+		}
+		group := []playlistItem{item}
+		if !p.Gallery && tiktokPhoto(item.source) {
+			var msg string
+			group, msg = photoItems(ctx, item, inspectPost(options.Cookies))
+			if msg != "" {
+				fail(msg)
+				return
+			}
+		}
+		for _, child := range group {
+			if checked.Check(ctx, child.source) != nil {
+				fail(outbound.Denied)
+				return
+			}
+			items = append(items, child)
+			if len(items) > 10000 {
+				fail("Choose fewer items.")
+				return
+			}
 		}
 	}
 
@@ -139,44 +207,45 @@ func addPlaylist(w http.ResponseWriter, r *http.Request, id, mode string, indice
 	active := activeSources(mode)
 	var batch []*Job
 	now := time.Now()
-	duplicates := 0
-	for i, item := range p.Items {
+	skipped := len(indices) - len(seen)
+	for i, item := range items {
 		if options.Limit > 0 && len(batch) >= options.Limit {
+			skipped += len(items) - i
 			break
 		}
-		if !selected[i] || active[item.source] {
+		if active[item.source] {
+			skipped++
 			continue
 		}
 		itemMode := item.downloadMode(mode)
-		itemOptions := options
-		if item.Audio {
-			itemOptions.ImageFormat = ""
-			itemOptions.ImageSize = 0
-		}
 		if !confirm && existingMedia(item.source, itemMode) {
-			duplicates++
+			if skipExisting {
+				skipped++
+				continue
+			}
+			fail("Already downloaded one or more selected items. Download another copy?")
+			return
 		}
 		active[item.source] = true
-		if title, ok := titles[i]; ok {
-			item.Title = title
+		j := newJob(now, i, item.source, item.Title, itemMode, item.options(options))
+		if item.photoParent == "" {
+			j.password, j.Protected = password, p.protected
 		}
-		j := newJob(now, i, item.source, item.Title, itemMode, itemOptions)
-		j.password, j.Protected = password, p.protected
 		batch = append(batch, j)
 	}
 	if len(batch) == 0 {
+		if skipExisting {
+			json.NewEncoder(w).Encode(map[string]int{"Added": 0, "Skipped": skipped})
+			return
+		}
 		fail("These items are already in the queue.")
-		return
-	}
-	if duplicates > 0 && !confirm {
-		fail("Already downloaded one or more selected items. Download another copy?")
 		return
 	}
 	if err := enqueueBatch(batch); err != nil {
 		http.Error(w, "Could not save the playlist. Check storage and retry.", 500)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]int{"Added": len(batch), "Skipped": len(indices) - len(batch)})
+	json.NewEncoder(w).Encode(map[string]int{"Added": len(batch), "Skipped": skipped})
 }
 
 // Resolve only cached entries. Never expose the remote URL to the browser.

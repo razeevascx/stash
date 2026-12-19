@@ -202,6 +202,7 @@ func TestTelegramMixedBatch(t *testing.T) {
 }
 
 func TestTelegramPhotoBatchLimit(t *testing.T) {
+	setup(t)
 	const photo = "https://www.tiktok.com/@artist/photo/123"
 	for _, n := range []int{48, 49, 50, 51} {
 		items := make([]playlistItem, n)
@@ -238,15 +239,74 @@ func TestTelegramBatchRollback(t *testing.T) {
 	}
 	var count int
 	must(t, db.QueryRow("SELECT count(*) FROM jobs").Scan(&count))
-	if count != 0 || len(jobs) != 0 || pending[reply.Loading] != 0 {
+	if count != 0 || len(jobs) != 0 || pending[reply.key()] != 0 {
 		t.Fatal("partial batch survived rollback")
 	}
 	_, err = db.Exec("DROP TRIGGER fail_second")
 	must(t, err)
-	if queueTelegram(t.Context(), entries, reply) != queued || len(jobs) != 2 || pending[reply.Loading] != 2 {
+	if queueTelegram(t.Context(), entries, reply) != queued || len(jobs) != 2 || pending[reply.key()] != 2 {
 		t.Fatal("duplicate counted as a job")
 	}
-	if pendingDone(reply.Loading) || !pendingDone(reply.Loading) {
+	if pendingDone(reply.key()) || !pendingDone(reply.key()) {
 		t.Fatal("incorrect loading message lifetime")
+	}
+}
+
+func queueTelegram(ctx context.Context, entries []telegramEntry, reply telegramReply) string {
+	return commitTelegram(ctx, entries, reply, 0)
+}
+
+func TestTelegramRecovery(t *testing.T) {
+	setup(t)
+	r := telegramReply{Session: "restore", Message: 2, Loading: 42}
+	defer delete(pending, r.key())
+	entries := []telegramEntry{{"one", "One", "best"}, {"two", "Two", "audio"}}
+	_, err := db.Exec("CREATE TRIGGER reject BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT,'full'); END")
+	must(t, err)
+	if commitTelegram(t.Context(), entries, r, 10) != queueWriteError {
+		t.Fatal("failed write acknowledged")
+	}
+	var n int
+	must(t, db.QueryRow("SELECT count(*) FROM bot_checkpoint").Scan(&n))
+	if n != 0 {
+		t.Fatal("advanced before commit")
+	}
+	_, err = db.Exec("DROP TRIGGER reject")
+	must(t, err)
+	if commitTelegram(t.Context(), entries, r, 10) != queued {
+		t.Fatal("not queued")
+	}
+	must(t, db.QueryRow("SELECT offset FROM bot_checkpoint WHERE session=?", r.Session).Scan(&n))
+	if n != 10 {
+		t.Fatal("lost checkpoint")
+	}
+	j := jobs[0]
+	j.File = "one.mp4"
+	must(t, os.WriteFile("media/one.mp4", []byte("one"), 0600))
+	must(t, finishJob(j))
+	jobs = nil
+	delete(pending, r.key())
+	restore()
+	if len(resumeDeliveries("unrelated")) != 0 {
+		t.Fatal("wrong session")
+	}
+	recovered := resumeDeliveries(r.Session)
+	if len(jobs) != 1 || len(recovered) != 1 || recovered[0].File != j.File || pendingDone(r.key()) || !pendingDone(r.key()) {
+		t.Fatal("lost batch state")
+	}
+}
+
+func TestTelegramLimitAfterDeduplication(t *testing.T) {
+	setup(t)
+	var items []playlistItem
+	for range maxBatch {
+		items = append(items, playlistItem{source: "https://8.8.8.8/first"})
+	}
+	items = append(items, playlistItem{source: "https://8.8.8.8/last"})
+	entries, msg := telegramEntries(t.Context(), []string{"list"}, func(context.Context, string) (Preview, string) {
+		return Preview{Playlist: "p", Items: items, Video: true}, ""
+	})
+	if len(entries) != 2 || msg != "" {
+		t.Fatal("duplicates consumed limit")
 	}
 }

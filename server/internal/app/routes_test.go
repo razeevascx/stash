@@ -120,6 +120,7 @@ func TestCompactEvents(t *testing.T) {
 		t.Fatal("rename not delivered")
 	}
 	must(t, os.Remove("media/song.mp3"))
+	stream.rescan = time.Time{} // external modifications are discovered by the periodic scan
 	_, files = read(true, rev)
 	if files == nil || len(files) != 0 {
 		t.Fatal("empty Library must be sent explicitly")

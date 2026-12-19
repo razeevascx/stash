@@ -18,7 +18,8 @@ func action(w http.ResponseWriter, r *http.Request) {
 		Options                        DownloadOptions
 		Indices                        []int
 		Titles                         map[int]string
-		Confirm                        bool
+		Confirm, SkipExisting          bool
+		Inspection                     string
 	}
 	fail := func(s string) { http.Error(w, s, 409) }
 	op := r.PathValue("op")
@@ -35,7 +36,7 @@ func action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if op == "playlist" {
-		addPlaylist(w, r, a.ID, a.Mode, a.Indices, a.Titles, a.Options, a.Password, a.Confirm)
+		addPlaylist(w, r, a.ID, a.Mode, a.Indices, a.Titles, a.Options, a.Password, a.Confirm, a.SkipExisting)
 		return
 	}
 	if op == "inspect" {
@@ -71,7 +72,14 @@ func action(w http.ResponseWriter, r *http.Request) {
 	var next *Job
 	var thumbnail string
 	if op == "add" {
-		p, ok := lookup(a.URL)
+		key := a.Inspection
+		if key == "" {
+			key = a.URL
+		}
+		p, ok := lookup(key)
+		if (a.Inspection != "" && p.Inspection != key) || (p.Inspection != "" && p.parent != a.URL) {
+			ok = false
+		}
 		if !ok || p.Playlist != "" || !p.valid(a.Mode) {
 			fail("Inspect this link again.")
 			return
@@ -132,7 +140,7 @@ func action(w http.ResponseWriter, r *http.Request) {
 		if j == next || j.Source != next.Source || !sameDownload(j.Mode, next.Mode) {
 			continue
 		}
-		if j.active() {
+		if j.active() && (!j.temporary() || next.temporary()) {
 			fail("This link is already in the queue.")
 			return
 		}
@@ -143,15 +151,8 @@ func action(w http.ResponseWriter, r *http.Request) {
 	}
 	if op == "add" {
 		next.Cover = saveCover(next.ID, thumbnail)
-		jobs = append(jobs, next)
-	} else {
-		for i, j := range jobs {
-			if j == next {
-				jobs = append(append(jobs[:i], jobs[i+1:]...), j)
-				break
-			}
-		}
 	}
+	before := *next
 	if op == "retry" {
 		next.Submitted = time.Now().UnixNano()
 		next.Status = "queued"
@@ -162,7 +163,24 @@ func action(w http.ResponseWriter, r *http.Request) {
 	next.Size = 0
 	next.Speed = 0
 	next.ETA = 0
-	save(next)
+	if save(next) != nil {
+		*next = before
+		if op == "add" && next.Cover {
+			os.Remove(filepath.Join("state", "cover-"+next.ID))
+		}
+		fail("Could not save download. Check storage and retry.")
+		return
+	}
+	if op == "add" {
+		jobs = append(jobs, next)
+	} else {
+		for i, j := range jobs {
+			if j == next {
+				jobs = append(append(jobs[:i], jobs[i+1:]...), j)
+				break
+			}
+		}
+	}
 	signal()
 }
 

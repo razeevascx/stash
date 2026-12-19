@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,10 +19,14 @@ type eventSnapshot struct {
 	expires   time.Time
 }
 
+var libraryRevision atomic.Uint64
+
 type eventStream struct {
-	lock   sync.Mutex
-	latest eventSnapshot
-	files  []File
+	scanned uint64
+	rescan  time.Time
+	lock    sync.Mutex
+	latest  eventSnapshot
+	files   []File
 }
 
 // Build at most one immutable frame per second, only while clients are connected.
@@ -42,12 +47,16 @@ func (stream *eventStream) snapshot() eventSnapshot {
 	}
 	mu.Unlock()
 
-	files := library()
 	next := stream.latest
-	if next.filesJSON == nil || !slices.Equal(stream.files, files) {
-		stream.files = files
-		next.filesJSON, _ = json.Marshal(files)
-		next.revision++
+	if rev := libraryRevision.Load(); next.filesJSON == nil || stream.scanned != rev || !time.Now().Before(stream.rescan) {
+		stream.scanned = rev
+		files := library()
+		stream.rescan = time.Now().Add(30 * time.Second)
+		if next.filesJSON == nil || !slices.Equal(stream.files, files) {
+			stream.files = files
+			next.filesJSON, _ = json.Marshal(files)
+			next.revision++
+		}
 	}
 
 	data, _ := json.Marshal(map[string]any{

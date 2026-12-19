@@ -16,3 +16,21 @@ export async function post(
   if (!res.ok) throw Error((await res.text()).trim() || "Request failed.");
   return res;
 }
+
+export async function postBatch(op: string, targets: { ID: string }[]) {
+  const failed = new Set<string>();
+  const remaining = targets.values();
+  let reason = "";
+  async function worker() {
+    for (const { ID } of remaining) {
+      try {
+        await post("api/" + op, { ID });
+      } catch (error) {
+        failed.add(ID);
+        reason ||= (error as Error).message;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+  return { failed, reason };
+}

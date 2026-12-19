@@ -197,10 +197,30 @@ func checkFeed(id string) {
 		if item.Unavailable || f.Seen[entryKey(item.source)] || f.SkipMembers && item.MembersOnly || !re.MatchString(item.Title) {
 			continue
 		}
-		if checked.Check(ctx, item.source) != nil {
+		group := []playlistItem{item}
+		if tiktokPhoto(item.source) {
+			var msg string
+			group, msg = photoItems(ctx, item, inspectPost(f.Options.Cookies))
+			if msg != "" {
+				f.Status = msg
+				continue
+			}
+		}
+		valid := true
+		for _, child := range group {
+			if checked.Check(ctx, child.source) != nil {
+				valid = false
+				break
+			}
+		}
+		if !valid {
 			continue
 		}
-		items = append(items, item)
+		if len(items)+len(group) > 10000 || (f.Options.Limit > 0 && len(items)+len(group) > f.Options.Limit) {
+			f.Status = "Increase the items limit to include a photo post."
+			continue
+		}
+		items = append(items, group...)
 		if f.Options.Limit > 0 && len(items) >= f.Options.Limit {
 			break
 		}
@@ -220,12 +240,17 @@ func saveFeed(f *feed, items []playlistItem) {
 		items = nil
 	}
 	for i, item := range items {
-		f.Seen[entryKey(item.source)] = true
-		if active[item.source] || existingMedia(item.source, f.Mode) {
+		source := item.source
+		if item.photoParent != "" {
+			source = item.photoParent
+		}
+		f.Seen[entryKey(source)] = true
+		mode := item.downloadMode(f.Mode)
+		if active[item.source] || existingMedia(item.source, mode) {
 			continue
 		}
 		active[item.source] = true
-		batch = append(batch, newJob(now, i, item.source, item.Title, f.Mode, f.Options))
+		batch = append(batch, newJob(now, i, item.source, item.Title, mode, item.options(f.Options)))
 	}
 	if len(batch) > 0 {
 		f.Status = fmt.Sprintf("Added %d", len(batch))

@@ -15,7 +15,7 @@ import {
 import { SubscriptionEditor } from "./SubscriptionEditor";
 import { useBatch } from "./useBatch";
 import { BatchActions } from "./BatchActions";
-import { post } from "./post";
+import { post, postBatch } from "./post";
 import { URLTools } from "./URLTools";
 import { AdvancedOptions } from "./AdvancedOptions";
 import { defaults, type Subscription } from "./downloadSettings";
@@ -77,6 +77,7 @@ type Preview = {
   HasThumbnail?: boolean;
   Captions?: { Code: string; Name: string; Auto: boolean }[] | null;
   Playlist?: string;
+  Inspection?: string;
   Items?: {
     Format?: string;
     Audio?: boolean;
@@ -717,7 +718,6 @@ const LibraryCards = memo(function LibraryCards({
                 ? "image-preview"
                 : "play-overlay"
             }
-            src={fileURL(f.ID)}
             alt={f.Title}
             triggerLabel={
               f.kind === "Images" ? "View image" : "Play"
@@ -945,7 +945,7 @@ export default function App() {
     };
   }, [url, password, useCookies, cookieRefresh, requestGallery]);
   function edit(value: string) {
-    if (!value || (preview && value !== url)) setPassword("");
+    if (!value || (url && value !== url)) setPassword("");
     resetInspection();
     setUrl(value);
   }
@@ -1090,17 +1090,9 @@ export default function App() {
     )
       return;
     setBusy(true);
-    let count = 0;
-    let reason = "";
     try {
-      for (const { ID } of targets) {
-        try {
-          await post("api/" + action, { ID });
-          count++;
-        } catch (error) {
-          reason ||= (error as Error).message;
-        }
-      }
+      const { failed, reason } = await postBatch(action, targets);
+      const count = targets.length - failed.size;
       const result =
         (action === "retry" ? "Queued" : "Cleared") +
         " " +
@@ -1654,6 +1646,7 @@ export default function App() {
                           ),
                         })
                       : act("api/add", {
+                          Inspection: preview?.Inspection,
                           URL: url.trim(),
                           Mode: output,
                           Options: options,

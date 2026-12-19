@@ -1137,9 +1137,6 @@ body:has(.lightbox[open]) {
   background: #080809e6;
   backdrop-filter: blur(8px);
 }
-.lightbox-compact {
-  width: min(92vw, 560px);
-}
 .lightbox-close {
   position: fixed;
   top: 12px;
@@ -1159,41 +1156,6 @@ body:has(.lightbox[open]) {
   align-items: center;
   gap: 12px;
 }
-.lightbox-viewport {
-  --image-height: calc(90dvh - 3rem);
-  width: 100%;
-  max-height: var(--image-height);
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-}
-.lightbox-viewport button {
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  min-height: 0;
-  margin: auto;
-  padding: 0;
-  background: transparent;
-  cursor: zoom-in;
-  outline-offset: -3px;
-}
-.lightbox-viewport img {
-  display: block;
-  margin: auto;
-  width: auto;
-  max-width: 100%;
-  max-height: var(--image-height);
-  object-fit: contain;
-}
-.lightbox-viewport [data-zoomed="true"] {
-  max-width: none;
-  cursor: zoom-out;
-}
-.lightbox-viewport [data-zoomed="true"] img {
-  width: 100%;
-  max-height: none;
-}
 .lightbox video {
   max-height: calc(100dvh - 200px);
   object-fit: contain;
@@ -1202,15 +1164,6 @@ body:has(.lightbox[open]) {
   width: 100%;
 }
 .player-footer strong,
-.lightbox-caption {
-  margin: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: white;
-  font-size: 16px;
-}
 .lightbox .player-footer {
   width: 100%;
   display: flex;

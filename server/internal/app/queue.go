@@ -61,7 +61,7 @@ func schedule() {
 func startPending(start func(context.Context, *Job)) {
 	mu.Lock()
 	for _, j := range jobs {
-		if len(running) >= workers {
+		if blockedWrites > 0 || len(running) >= workers {
 			break
 		}
 		if j.Status != "queued" {
@@ -70,15 +70,22 @@ func startPending(start func(context.Context, *Job)) {
 		if free() < reserve {
 			j.Status = "failed"
 			j.Error = low
+			waitForStorage(j, func() error { return save(j) })
 			notifyTelegram(j)
 			os.RemoveAll(filepath.Join(stage, j.ID))
-			save(j)
 			continue
 		}
+		next := *j
+		next.Status = "downloading"
+		next.Error = ""
+		if save(&next) != nil {
+			j.Error = storageError
+			time.AfterFunc(5*time.Second, signal)
+			break
+		}
+		j.Status, j.Updated, j.Error = next.Status, next.Updated, ""
 		ctx, cancel := context.WithCancel(context.Background())
 		running[j.ID] = cancel
-		j.Status = "downloading"
-		save(j)
 		go start(ctx, j)
 	}
 	mu.Unlock()
@@ -155,6 +162,7 @@ func controlJobs(op, id string, all bool) error {
 }
 
 // Caller holds mu.
+func (j *Job) temporary() bool { return j.Telegram != nil && j.Telegram.Temporary }
 func (j *Job) active() bool {
 	return j.Status == "queued" || j.Status == "paused" || running[j.ID] != nil
 }
@@ -164,7 +172,7 @@ func (j *Job) active() bool {
 func activeSources(mode string) map[string]bool {
 	active := make(map[string]bool, len(jobs))
 	for _, j := range jobs {
-		if mode != "" && !sameDownload(j.Mode, mode) {
+		if mode != "" && (j.temporary() || !sameDownload(j.Mode, mode)) {
 			continue
 		}
 		if j.active() {

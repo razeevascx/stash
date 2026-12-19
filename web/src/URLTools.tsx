@@ -34,8 +34,8 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
         .filter((s) => s && !s.startsWith("#")),
     ),
   ];
-  const limit = options.Limit > 0 ? options.Limit : links.length;
-  const count = Math.min(limit, links.length);
+  const limit = options.Limit;
+  const count = links.length;
   function open(value = "", copy = false) {
     setText(value);
     setManual(copy);
@@ -85,9 +85,11 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
     controller.current = abort;
     const failures: string[] = [];
     let added = 0;
+    let skipped = 0;
     setErrors([]);
-    for (const [i, URL] of links.slice(0, count).entries()) {
-      if (abort.signal.aborted) break;
+    for (const [i, URL] of links.entries()) {
+      if (abort.signal.aborted || (limit && added >= limit)) break;
+      const Limit = limit ? limit - added : 0;
       report("Checking " + (i + 1) + " of " + count);
       try {
         const p = await (
@@ -103,6 +105,7 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
             "api/playlist",
             {
               ID: p.Playlist,
+              SkipExisting: true,
               Indices,
               Mode: p.Gallery
                 ? "gallery"
@@ -117,18 +120,21 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
                       Prefix: options.Prefix,
                       Paused: options.Paused,
                       Rate: options.Rate,
+                      Limit,
                     }
-                  : options,
+                  : { ...options, Limit },
             },
             abort.signal,
           );
-          added += (await response.json()).Added;
+          const result = await response.json();
+          added += result.Added;
+          skipped += result.Skipped;
           continue;
         }
         const Mode = mode.endsWith(":")
           ? mode + (p.Captions?.[0]?.Code ?? "")
           : mode;
-        await post("api/add", { URL, Mode, Options: options }, abort.signal);
+        await post("api/add", { URL, Inspection: p.Inspection, Mode, Options: options }, abort.signal);
         added++;
       } catch (e) {
         if (abort.signal.aborted) break;
@@ -151,7 +157,8 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
       (abort.signal.aborted ? "Stopped. " : "") +
         "Queued " +
         added +
-        (added === 1 ? " download" : " downloads"),
+        (added === 1 ? " download" : " downloads") +
+        (skipped ? " · Skipped " + skipped : ""),
     );
   }
   return (
@@ -234,7 +241,7 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
         {!manual && (
           <small role="status">
             {progress ||
-              count + " of " + links.length + " unique links selected"}
+              count + " unique links" + (limit ? " · Up to " + limit + " items" : "")}
           </small>
         )}
         {errors.length > 0 && (

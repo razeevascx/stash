@@ -170,3 +170,25 @@ func TestTikTokPhotoSoundtrack(t *testing.T) {
 		t.Fatal("wrong bot downloads")
 	}
 }
+
+func TestSubscriptionPhotoAndTemporaryJob(t *testing.T) {
+	setup(t)
+	const parent = "https://www.tiktok.com/@artist/photo/123"
+	items, msg := photoItems(t.Context(), playlistItem{source: parent}, func(context.Context, string) (Preview, string) {
+		return Preview{Gallery: true, Items: []playlistItem{{source: "https://8.8.8.8/first.jpg"}, {source: "https://8.8.8.8/music", Audio: true}}}, ""
+	})
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	f := feed{feedStatus: feedStatus{ID: "subscription"}, Mode: "best", Seen: map[string]bool{}, Options: DownloadOptions{Folder: "Saved", Split: true, Paused: true}}
+	data, err := json.Marshal(f)
+	must(t, err)
+	_, err = db.Exec("INSERT INTO subscriptions VALUES(?,?)", f.ID, data)
+	must(t, err)
+	jobs = []*Job{{Source: items[0].source, Mode: "gallery", Status: "queued", Telegram: &telegramReply{Temporary: true}}}
+	saveFeed(&f, items)
+	saved, ok := loadFeed(f.ID)
+	if !ok || !saved.Seen[entryKey(parent)] || len(jobs) != 3 || jobs[1].Mode != "gallery" || jobs[2].Mode != "audio" || jobs[1].Options.Split || jobs[2].Options.Folder != "Saved" || jobs[1].Status != "paused" {
+		t.Fatal("wrong subscription photo batch")
+	}
+}
