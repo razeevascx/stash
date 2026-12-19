@@ -149,13 +149,19 @@ Use Docker Compose on a Linux host with seccomp, a filesystem supporting hard li
 
 ### Direct MP4 inspection and resume
 
+Stash checks up to 512 bytes of an anonymous public `.mp4` link before launching yt-dlp. If the server confirms the MP4 type, length, strong ETag and file signature, the preview uses the filename and size. The lightweight probe cannot report precise track details or duration. Unsupported responses fall back to normal inspection.
+
 For a public single-format MP4 in Best quality, Stash can reuse the inspected format for up to one minute. The selected address must match the original address and the server must confirm a strong ETag, MP4 content type and length. Credentials, user-supplied cookies, query strings, redirects, playlists and format changes use ordinary extraction.
 
-A fresh, unrestricted job can stream that MP4 through Stash’s validated HTTP transport without launching yt-dlp a second time. Stash sends no cookies, follows no redirects and checks the file signature and length before publishing. A response that sets cookies or varies by encoding cannot supply a reusable partial file. Unsupported responses fall back to yt-dlp before writing. If the transfer fails after writing starts, retry the job to run normal extraction.
+A fresh, unrestricted job can stream that MP4 through Stash’s validated HTTP transport without launching yt-dlp for the download. Stash sends no cookies, follows no redirects and checks the file signature and length before publishing. A response that sets cookies or varies by encoding cannot supply a reusable partial file. Unsupported responses fall back to yt-dlp before writing. If the transfer fails after writing starts, retry the job to run normal extraction.
 
 For eligible files Stash checks the source version before reusing partial downloads and checks it again after resume. If the version changed or cannot be verified, Stash discards the unverified checkpoint and starts fresh. For other sources, the original downloader controls resume. If a file may have changed, cancel the old job and start a fresh download.
 
+The preview API reuses a successful anonymous single-video inspection for up to one minute. Concurrent requests for the same URL share that inspection. Passwords, server cookies, gallery requests and playlist results stay outside this cache. A known caption preference can be resolved from the preview. Jobs without track metadata still inspect when needed.
+
 ## Lower CPU use on a shared server
+
+Stash runs up to two preview inspections at once. Three additional requests can wait for capacity. Download worker settings are independent. Native MP4 and yt-dlp progress updates are spaced about half a second apart, with completion reported immediately.
 
 For small direct MP4s, try two workers. Stash chooses the native transfer path automatically.
 

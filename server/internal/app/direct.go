@@ -9,12 +9,76 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"stash/internal/outbound"
 )
+
+// probeMP4 runs after the public URL check. Read just the file signature
+// through the guarded transport, without cookies, redirects or decompression.
+// The actual transfer independently checks the full response again.
+func probeMP4(parent context.Context, source string) (Preview, bool) {
+	if strings.ContainsAny(source, "?#") || !strings.HasSuffix(strings.ToLower(source), ".mp4") {
+		return Preview{}, false
+	}
+	u, ok := outbound.MediaURL(source)
+	if !ok || !strings.HasSuffix(strings.ToLower(u.Path), ".mp4") {
+		return Preview{}, false
+	}
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return Preview{}, false
+	}
+	req.Header.Set("Range", "bytes=0-511")
+	req.Header.Set("Accept-Encoding", "identity")
+	res, err := outbound.Transport.RoundTrip(req)
+	if err != nil {
+		return Preview{}, false
+	}
+	defer res.Body.Close()
+	vary := res.Header.Values("Vary")
+	if len(vary) > 1 || len(vary) == 1 && !strings.EqualFold(vary[0], "accept-encoding") {
+		return Preview{}, false
+	}
+	size := res.ContentLength
+	if res.StatusCode == http.StatusPartialContent {
+		total, found := strings.CutPrefix(res.Header.Get("Content-Range"), "bytes 0-511/")
+		if !found || size != 512 {
+			return Preview{}, false
+		}
+		size, err = strconv.ParseInt(total, 10, 64)
+		if err != nil || size < 512 {
+			return Preview{}, false
+		}
+	} else if res.StatusCode != http.StatusOK || res.Header.Get("Content-Range") != "" {
+		return Preview{}, false
+	}
+	if size < 512 || !validMP4Headers(res) {
+		return Preview{}, false
+	}
+	var header [512]byte
+	if _, err = io.ReadFull(res.Body, header[:]); err != nil || !mp4Header(header[:]) {
+		return Preview{}, false
+	}
+	base := path.Base(u.Path)
+	title := clean(strings.TrimSuffix(base, path.Ext(base)))
+	now := time.Now()
+	return Preview{Title: title, Source: u.Hostname(), parent: source, Size: float64(size),
+		Audio: true, Video: true, Heights: []int{}, Estimates: map[string]float64{"best": float64(size)},
+		direct:       len(vary) == 0 && len(res.Header.Values("Set-Cookie")) == 0,
+		genericUntil: now.Add(time.Minute), expires: now.Add(30 * time.Minute)}, true
+}
+
+func validMP4Headers(res *http.Response) bool {
+	tag := res.Header.Get("ETag")
+	return len(tag) >= 3 && tag[0] == '"' && tag[len(tag)-1] == '"' && res.Header.Get("Content-Encoding") == "" && res.Header.Get("Content-Type") == "video/mp4"
+}
 
 // A URL extension alone never establishes a reusable media selection.
 func (i sourceInfo) directMP4(source string) bool {
@@ -83,7 +147,7 @@ func resourceVersion(ctx context.Context, source string) directVersion {
 
 func responseVersion(source string, res *http.Response) directVersion {
 	tag := res.Header.Get("ETag")
-	if res.StatusCode != 200 || len(tag) < 3 || tag[0] != '"' || tag[len(tag)-1] != '"' || res.ContentLength <= 0 || res.Header.Get("Content-Encoding") != "" || res.Header.Get("Content-Type") != "video/mp4" {
+	if res.StatusCode != 200 || res.ContentLength <= 0 || !validMP4Headers(res) {
 		return directVersion{}
 	}
 	return directVersion{entryKey(fmt.Sprintf("%s\n%s\n%d", source, tag, res.ContentLength)), res.ContentLength}
@@ -243,7 +307,7 @@ func (j *Job) transferNative(ctx context.Context, dir string) (bool, error) {
 				return false, err
 			}
 			done += int64(n)
-			if time.Since(last) >= 200*time.Millisecond || done == v.size {
+			if time.Since(last) >= 500*time.Millisecond || done == v.size {
 				last = time.Now()
 				mu.Lock()
 				j.Done, j.Size = float64(done), float64(v.size)

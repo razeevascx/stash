@@ -100,6 +100,20 @@ func action(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		art = p.art
+		// Resolve a known caption preference before enqueueing. Playlist
+		// entries without individual metadata still use the worker fallback.
+		if a.Options.CaptionSource == "prefer-auto" {
+			_, code, _ := strings.Cut(a.Mode, ":")
+			if a.Options.Subtitle != "" {
+				code = a.Options.Subtitle
+			}
+			if auto, known := p.automatic[code]; known {
+				a.Options.CaptionSource = "manual"
+				if auto {
+					a.Options.CaptionSource = "auto"
+				}
+			}
+		}
 		next = newJob(time.Now(), 0, a.URL, p.Title, a.Mode, a.Options)
 		next.password, next.Protected = a.Password, p.protected
 		if a.Mode == "best" {

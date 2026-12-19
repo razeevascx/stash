@@ -62,6 +62,8 @@ type Preview struct {
 	art                  *artwork
 	direct               bool
 	genericUntil         time.Time
+	reuseUntil           time.Time
+	automatic            map[string]bool
 	Inspection           string `json:",omitempty"`
 	Gallery, Truncated   bool
 	parent               string
@@ -82,7 +84,12 @@ type Preview struct {
 var cache = map[string]Preview{}
 var cacheMu sync.Mutex
 var inspectionTime atomic.Int64
-var inspection = make(chan bool, 3)
+var inspection = make(chan bool, 2)
+
+// Allow short bursts (including three-file batches) without starting more
+// processes than the host can handle.
+var admission = make(chan struct{}, 5)
+var pendingPreviews = make(map[string]chan struct{})
 
 func lookup(s string) (Preview, bool) {
 	cacheMu.Lock()
@@ -197,6 +204,40 @@ func summary(s string) string {
 	return "Media unavailable. Check the link or try again later."
 }
 func inspect(w http.ResponseWriter, r *http.Request, s, password string, cookies, gallery bool) {
+	if password == "" && !cookies && !gallery {
+		// Only anonymous single-video previews are reusable. Waiters retry
+		// if the first client disconnects before its inspection completes.
+		for {
+			cacheMu.Lock()
+			now := time.Now()
+			for _, p := range cache {
+				if p.parent == s && p.Inspection != "" && now.Before(p.reuseUntil) && now.Before(p.expires) {
+					cacheMu.Unlock()
+					json.NewEncoder(w).Encode(p)
+					return
+				}
+			}
+			done := pendingPreviews[s]
+			if done == nil {
+				done = make(chan struct{})
+				pendingPreviews[s] = done
+				cacheMu.Unlock()
+				defer func(key string) {
+					cacheMu.Lock()
+					delete(pendingPreviews, key)
+					close(done)
+					cacheMu.Unlock()
+				}(s)
+				break
+			}
+			cacheMu.Unlock()
+			select {
+			case <-done:
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
 	p, msg := inspectSource(r.Context(), s, password, cookies, gallery, true)
 	if msg != "" {
 		http.Error(w, msg, 400)
@@ -204,6 +245,11 @@ func inspect(w http.ResponseWriter, r *http.Request, s, password string, cookies
 	}
 	if p.Playlist != "" {
 		s = p.Playlist
+	} else if password == "" && !cookies && !gallery && !p.Gallery {
+		p.reuseUntil = time.Now().Add(time.Minute)
+		if !p.genericUntil.IsZero() {
+			p.reuseUntil = p.genericUntil
+		}
 	}
 	sendPreview(w, s, p)
 }
@@ -212,6 +258,12 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery,
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 
+	select {
+	case admission <- struct{}{}:
+		defer func() { <-admission }()
+	default:
+		return Preview{}, "Busy inspecting links. Try again shortly."
+	}
 	if !outbound.ValidURL(ctx, s) {
 		return Preview{}, outbound.Denied
 	}
@@ -219,13 +271,18 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery,
 	case inspection <- true:
 		started := time.Now()
 		defer func() { inspectionTime.Add(time.Since(started).Milliseconds()); <-inspection }()
-	default:
-		return Preview{}, "Busy inspecting links. Try again shortly."
+	case <-ctx.Done():
+		return Preview{}, "Inspection cancelled or timed out."
 	}
 	var info sourceInfo
 	var videoError string
 	useGallery := gallery || galleryExtension(s) != "" || pinterestBoard(s) || tiktokPhoto(s)
 	if !useGallery {
+		if !cookies && password == "" {
+			if p, ok := probeMP4(ctx, s); ok {
+				return p, ""
+			}
+		}
 		videoError = readSource(ctx, s, password, cookies, &info)
 		if videoError != "" && (ctx.Err() != nil || password != "") {
 			return Preview{}, videoError
@@ -313,6 +370,12 @@ func inspectSource(parent context.Context, s, password string, cookies, gallery,
 		}
 		p.HasThumbnail = info.Thumbnail != ""
 		p.Captions = captionChoices(info.Subtitles, info.Automatic)
+		if len(p.Captions) > 0 {
+			p.automatic = make(map[string]bool)
+			for _, c := range p.Captions {
+				p.automatic[c.Code] = len(info.Automatic[c.Code]) > 0
+			}
+		}
 	}
 	if thumbnail && info.Thumbnail != "" {
 		p.art = &artwork{link: info.Thumbnail}
@@ -605,7 +668,7 @@ func download(ctx context.Context, j *Job) {
 				downloadOptions.CaptionSource = "auto"
 			}
 		}
-		args := append(downloadOptions.args(j.Mode), "--continue", "--match-filters", "!playlist", "--abort-on-unavailable-fragments", "--no-mtime", "-o", "item.%(ext)s", "--no-simulate", "--newline", "--progress", "--progress-template", "download:D %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s", "--print", "before_dl:START", "--print", "post_process:PROCESS", "--print", "after_move:FILE %(filepath)j")
+		args := append(downloadOptions.args(j.Mode), "--continue", "--match-filters", "!playlist", "--abort-on-unavailable-fragments", "--no-mtime", "-o", "item.%(ext)s", "--no-simulate", "--newline", "--progress", "--progress-delta", "0.5", "--progress-template", "download:D %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s", "--print", "before_dl:START", "--print", "post_process:PROCESS", "--print", "after_move:FILE %(filepath)j")
 		if j.Protected && j.password == "" {
 			message = "Password expired after restart. Add this link again."
 			return
