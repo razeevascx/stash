@@ -41,14 +41,14 @@ Stash is a self-hosted media downloader for households. Paste a link, choose wha
 
 ## Getting started
 
-Use Bun, Python 3 with venv and pip, Go 1.27.5 or newer with CGO and a C compiler, yt-dlp, FFmpeg and ffprobe. From the repository root, run the following commands.
+Use Bun, Go 1.27.5 or newer with CGO and a C compiler, FFmpeg and ffprobe. Install yt-dlp and gallery-dl on your PATH or provide Python 3 with venv and pip for setup. From the repository root, run the following commands.
 
 ```sh
 bun run setup
 bun run dev
 ```
 
-Setup installs the pinned gallery-dl package into `.local/gallery`. Existing installations can run `bun run setup:gallery` separately. Restart the backend afterwards.
+Setup skips installed downloaders and installs only missing tools into `.local/gallery`. Local startup searches your PATH first, so installing either command later takes effect after a backend restart.
 
 Open http://127.0.0.1:5173/ for frontend hot reload. Vite forwards API, event stream and file requests to Go on port 8080. Restart after Go changes. Local media and state live in `.local/dev`.
 
@@ -66,20 +66,22 @@ The service worker runs in production builds, including `bun run build && bun ru
 
 ## Using Stash
 
-1. Open **Queue** and paste a link. For a gallery page, choose **Gallery** as the download type. Direct image links switch automatically. If video inspection fails for a Pinterest pin, Stash tries gallery-dl.
-2. Edit the title and choose an output. For video, choose a quality limit and keep the original container or remux to MP4 or MKV. For audio, choose Original, MP3, M4A, Opus, FLAC or WAV. Thumbnails support JPG and PNG. Captions support SRT and VTT when tracks are available.
-3. For a single image, keep **Original** to preserve the file or export a JPG or PNG still. Quality limits the longest edge to 480, 720, 1080 or 2160 pixels without upscaling. For galleries, select from up to 200 images.
-4. Select **Download**. With **Auto start** off, the button reads **Add paused**. Choose **Resume** when ready. The Auto start controls in Settings and Advanced options share the same preference.
-5. Open **Library** to play, save or share a file. **Clear** removes a queue entry. Deleting a Library file removes it from disk.
+1. Open **Queue** and paste a link. For a gallery page, choose **Gallery** as the download type. Direct image links switch automatically. Pinterest boards open directly in the gallery picker. For other public links, Stash tries gallery-dl’s site extractors if video inspection fails. Choose Gallery explicitly to scan a generic webpage for images.
+2. Edit the title and choose an output. For video, choose a resolution limit or lowest quality. Keep the original container, remux to MP4 or MKV, or choose iOS compatible. Advanced options let you prefer H.264, H.265, AV1 or VP9. For audio, choose Original, MP3, M4A, Opus, FLAC or WAV. MP3 and M4A offer target bitrates. Thumbnails support JPG and PNG. Captions support SRT, VTT, plain text and source-provided TTML, SBV, SCC and DFXP. Choose manual or automatic captions in Advanced options. For playlists and channels, enter a language code such as `en` or `de`. Individual videos may lack the requested tracks.
+3. For a single image, keep **Original** to preserve the file or export a JPG or PNG still. Quality limits the longest edge to 480, 720, 1080 or 2160 pixels without upscaling. Galleries show up to 200 images. All available gallery and playlist items start selected. Tap a thumbnail to exclude it, Shift-click to change a range, or turn off **Select all** to start with an empty selection.
+4. Select **Download**. New items start as soon as a worker is available. Use **Pause** or **Resume** on a card, or use the bulk controls when multiple jobs are active.
+5. Open **Library** to play, save or share a file. Use **Select items** for batch controls on each tab. Saving several files may require browser permission for multiple downloads. **Clear** removes a failed or cancelled queue entry. Deleting a Library file removes it from disk.
+
+Completed jobs leave the queue automatically. At startup Stash removes older completed queue records, preserving Library titles, covers and a one-way fingerprint for duplicate checks. Back up the state folder before upgrading if you need to retain old job records.
 
 ## Advanced options
 
-- **Output** selects a server-managed folder under the media directory and an optional filename prefix. Clip times accept seconds, m:ss and h:mm:ss. Stash downloads the source first and copies encoded frames with FFmpeg, so boundaries can differ slightly from the requested times. Clipping runs separately from chapter splitting and SponsorBlock. Splitting keeps the full file and adds numbered chapter files when the source has chapters. Sponsor removal queries the public SponsorBlock service.
-- **Behavior** lets new jobs start paused. Items limit applies to each playlist batch, text import or subscription check. A subscription watches a playlist for new entries after the initial snapshot. It stores its original settings and seen links in SQLite, checks every 60 minutes by default and supports Go regular expressions for title matching. Members-only filtering relies on availability information supplied by the source. Open **Subscriptions** to search feeds, see the next scheduled check, check now or unsubscribe. **Add playlist** opens the Queue input with Advanced options expanded. Unsubscribing leaves queued jobs intact.
+- **Output** selects an existing or new top-level folder under the media directory and an optional filename prefix. Clip times accept seconds, m:ss and h:mm:ss. Stash downloads the source first and copies encoded frames with FFmpeg, so boundaries can differ slightly from the requested times. Clipping runs separately from chapter splitting and SponsorBlock. Splitting keeps the full file and adds numbered chapter files when the source has chapters. Sponsor removal queries the public SponsorBlock service.
+- **Behavior** lets URL imports and new subscriptions start paused. This setting has no effect on the Download button. Items limit applies to each playlist batch, text import or subscription check. A subscription watches a playlist for new entries after the initial snapshot. It stores its original settings and seen links in SQLite, checks every 60 minutes by default and supports Go regular expressions for title matching. Members-only filtering relies on availability information supplied by the source. Open **Subscriptions** to search feeds, see the next scheduled check, check now or unsubscribe. **Add playlist** opens the Queue input with Advanced options expanded. Use **Edit** to rename a subscription, change its folder, interval or filters, or pause checks. You can check all enabled feeds or select several to check or unsubscribe. Unsubscribing leaves queued jobs intact.
 - **yt-dlp** includes format preferences, a transfer speed limit and optional metadata, chapters, subtitles and artwork where supported. Video passwords are passed through standard input and held in memory for the job. Re-add protected jobs after a server restart. Passwords are excluded from subscriptions and URL imports.
 - **Downloader** defaults to native. For optional local HTTP(S) transfers, install aria2 with the host package manager (on macOS, `brew install aria2`) and ensure `aria2c` is on the server's PATH. The Docker sandbox only permits the Unix socket proxy, so aria2c is unavailable there.
 - **Cookies** accepts a Netscape-format cookies.txt file up to 4 MB through **Advanced options → Tools → Upload Cookies**. Uploading enables the file for the current form. Everyone with Stash access can use or replace the shared session. Supply only the site cookies needed. The server stores the file privately in its state directory. Removing it stops future use. Running downloads can retain a temporary copy until they finish.
-- **Bulk actions** imports individual media URLs from pasted text or a text file, one per line. Review the list before starting. Duplicates and already downloaded links are skipped. Export URLs saves a text file and Copy URLs copies the same queue links. Completed jobs, password-protected jobs, cookie-enabled jobs, fragments and unrecognized query strings are excluded. YouTube watch links retain only the video ID. Review exported links before sharing them.
+- **Bulk actions** imports individual media URLs, playlists and galleries from pasted text or a text file, one per line. Review the list before starting. Duplicates and already downloaded links are skipped. Export URLs saves a text file and Copy URLs copies the same queue links. Completed jobs, password-protected jobs, cookie-enabled jobs, fragments and unrecognized query strings are excluded. YouTube watch links retain only the video ID. Review exported links before sharing them.
 
 ## Docker image
 
@@ -163,3 +165,12 @@ To roll back, stop Stash first, restore the previous Caddy routes, Homepage entr
 ## License
 
 Stash is licensed under the [Apache License 2.0](LICENSE).
+
+
+## Telegram bot
+
+Create a dedicated bot with [BotFather](https://t.me/BotFather) using `/newbot`. In **Settings → Integrations**, turn on **Telegram bot**, enter its token and click **Connect**. Choose **Open Telegram** and press **Start** in the private chat. The pairing link expires after ten minutes. Keep it private.
+
+Send one public video, audio or image URL per message. Stash saves it in the Library and replies with the file up to [Telegram’s 50 MB upload limit](https://core.telegram.org/bots/api#senddocument). Larger files stay in the Library. Use the web interface for collections. The bot ignores groups and other chats. It uses outbound polling and requires no public webhook.
+
+Protect access to Stash. Anyone with access can manage the integration. The token and pairing are stored in `state/telegram.json` with owner-only permissions. Switch the bot off to remove them and stop pending replies. Downloads already queued remain in Stash.

@@ -5,6 +5,7 @@ import {
   memo,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -42,7 +43,18 @@ export const Lightbox = memo(function Lightbox({
   ...props
 }: LightboxProps) {
   const [open, setOpen] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const [zoomWidth, setZoomWidth] = useState(0);
+  const viewport = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  function toggleZoom() {
+    setZoomWidth(zoomWidth ? 0 : (image.current?.clientWidth ?? 0) * 2);
+  }
+  useLayoutEffect(() => {
+    const pane = viewport.current;
+    if (!pane || !open) return;
+    pane.scrollLeft = (pane.scrollWidth - pane.clientWidth) / 2;
+    pane.scrollTop = (pane.scrollHeight - pane.clientHeight) / 2;
+  }, [open, zoomWidth]);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const reducedMotion = useReducedMotion();
   const captionId = useId();
@@ -85,7 +97,7 @@ export const Lightbox = memo(function Lightbox({
         aria-haspopup="dialog"
         aria-label={`${triggerLabel} ${alt}`}
         onClick={() => {
-          setZoom(1);
+          setZoomWidth(0);
           dialogRef.current?.showModal();
           setOpen(true);
         }}
@@ -139,31 +151,21 @@ export const Lightbox = memo(function Lightbox({
               children
             ) : null
           ) : (
-            <div className="flex max-h-[calc(90dvh-3rem)] min-h-0 w-full flex-1 scrollbar-none items-center justify-center overflow-auto [&::-webkit-scrollbar]:hidden">
+            <div ref={viewport} className="lightbox-viewport">
               <button
                 type="button"
-                aria-label={zoom > 1 ? "Reset image zoom" : "Zoom image"}
+                aria-label={zoomWidth ? "Reset image zoom" : "Zoom image"}
                 title="Double-click to zoom or reset"
-                onDoubleClick={() => setZoom((value) => (value > 1 ? 1 : 2))}
+                onDoubleClick={toggleZoom}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" && event.key !== " ") return;
                   event.preventDefault();
-                  setZoom((value) => (value > 1 ? 1 : 2));
+                  toggleZoom();
                 }}
-                data-zoomed={zoom > 1}
-                className="block cursor-zoom-in rounded-lg border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-ring data-[zoomed=true]:cursor-zoom-out"
+                data-zoomed={!!zoomWidth}
+                style={zoomWidth ? { width: zoomWidth } : undefined}
               >
-                <img
-                  src={src}
-                  alt={alt}
-                  className="h-auto max-h-[calc(90dvh-3rem)] max-w-full origin-center rounded-lg object-contain"
-                  style={{
-                    transform: `scale(${zoom})`,
-                    transition: reducedMotion
-                      ? "none"
-                      : "transform 180ms ease-out",
-                  }}
-                />
+                <img ref={image} src={src} alt={alt} />
               </button>
             </div>
           )}

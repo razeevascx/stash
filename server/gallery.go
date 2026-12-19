@@ -22,10 +22,21 @@ func pinterestPin(s string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "pin.it" {
-		return true
+	return host == "pin.it" || (host == "pinterest.com" || strings.HasSuffix(host, ".pinterest.com")) && strings.HasPrefix(u.Path, "/pin/")
+}
+
+func pinterestBoard(s string) bool {
+	u, ok := mediaURL(s)
+	if !ok {
+		return false
 	}
-	return (host == "pinterest.com" || strings.HasSuffix(host, ".pinterest.com")) && strings.HasPrefix(u.Path, "/pin/")
+	host := strings.ToLower(u.Hostname())
+
+	if host != "pinterest.com" && !strings.HasSuffix(host, ".pinterest.com") {
+		return false
+	}
+	user, board, ok := strings.Cut(strings.Trim(u.Path, "/"), "/")
+	return ok && user != "" && user != "pin" && board != ""
 }
 
 func galleryExtension(s string) string {
@@ -79,17 +90,30 @@ func readGallery(scanner *bufio.Scanner, p *Preview) {
 		}
 		var meta struct {
 			Title, Filename, Category string
-			ID                        json.Number
+			Images                    map[string]struct{ URL string }
+			ID                        json.RawMessage
+			Board                     struct{ Name string }
 		}
 		json.Unmarshal(record[2], &meta)
+		var thumbnail string
 		if meta.Category == "pinterest" {
+			thumbnail = meta.Images["474x"].URL
+			if thumbnail == "" {
+				thumbnail = meta.Images["236x"].URL
+			}
 			if meta.Title == "" {
 				meta.Title = "Pinterest pin"
-				if _, err := meta.ID.Int64(); err == nil {
-					meta.Title += " " + meta.ID.String()
+				id := json.Number(strings.Trim(string(meta.ID), `"`))
+				if _, err := id.Int64(); err == nil {
+					meta.Title += " " + id.String()
+				} else {
+					meta.Title += fmt.Sprintf(" %d", len(p.Items)+1)
 				}
 			}
 			meta.Filename = meta.Title
+			if meta.Board.Name != "" && pinterestBoard(p.parent) {
+				meta.Title = meta.Board.Name
+			}
 		}
 		if len(p.Items) == 0 && meta.Title != "" {
 			p.Title = clean(meta.Title)
@@ -103,18 +127,19 @@ func readGallery(scanner *bufio.Scanner, p *Preview) {
 			break
 		}
 		seen[link] = true
-		p.Items = append(p.Items, playlistItem{Title: clean(meta.Filename), Format: strings.ToUpper(ext[1:]), source: link})
+		p.Items = append(p.Items, playlistItem{Title: clean(meta.Filename), Format: strings.ToUpper(ext[1:]), source: link, thumbnail: thumbnail})
 	}
 }
 
-func inspectGallery(ctx context.Context, s string, cookies bool) (Preview, string) {
+func inspectGallery(ctx context.Context, s string, cookies, generic bool) (Preview, string) {
 	u, _ := url.Parse(s)
 	p := Preview{Gallery: true, Title: u.Hostname(), Source: "gallery-dl", Playlist: rand.Text(), Estimates: map[string]float64{}, expires: time.Now().Add(30 * time.Minute), cookies: cookies, parent: s}
 	args := []string{"-J", "-o", "output.jsonl=true", "--range", fmt.Sprintf("1-%d", maxGalleryItems+1)}
 	if galleryExtension(s) != "" {
 		args = append(args, "-o", "extractor.modules=directlink")
 	} else {
-		args = append(args, "-o", "extractor.generic.enabled=true", "--blacklist", "ytdl,oauth,recursive")
+		// Only scrape arbitrary pages when Gallery was explicitly selected.
+		args = append(args, "-o", fmt.Sprintf("extractor.generic.enabled=%t", generic), "--blacklist", "ytdl,oauth,recursive")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

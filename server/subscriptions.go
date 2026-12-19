@@ -16,12 +16,19 @@ type SubscriptionSettings struct {
 	Minutes     int
 	Filter      string
 	SkipMembers bool
+	Disabled    bool
 }
 type feedStatus struct {
 	ID, Title, Status string
 	Next              int64
 }
+type feedView struct {
+	feedStatus
+	SubscriptionSettings
+	Folder string
+}
 type feed struct {
+	Revision int
 	feedStatus
 	SubscriptionSettings
 	URL, Mode string
@@ -31,16 +38,16 @@ type feed struct {
 
 func entryKey(url string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(url))) }
 
-func subscriptions() []feedStatus {
-	list := []feedStatus{}
-	rows, err := db.Query("SELECT id,json_extract(data,'$.Title'),json_extract(data,'$.Status'),json_extract(data,'$.Next') FROM subscriptions ORDER BY rowid")
+func subscriptions() []feedView {
+	list := []feedView{}
+	rows, err := db.Query("SELECT id,json_extract(data,'$.Title'),json_extract(data,'$.Status'),json_extract(data,'$.Next'),json_extract(data,'$.Minutes'),json_extract(data,'$.Filter'),json_extract(data,'$.SkipMembers'),coalesce(json_extract(data,'$.Disabled'),0),json_extract(data,'$.Options.Folder') FROM subscriptions ORDER BY rowid")
 	if err != nil {
 		return list
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var s feedStatus
-		if rows.Scan(&s.ID, &s.Title, &s.Status, &s.Next) == nil {
+		var s feedView
+		if rows.Scan(&s.ID, &s.Title, &s.Status, &s.Next, &s.Minutes, &s.Filter, &s.SkipMembers, &s.Disabled, &s.Folder) == nil {
 			list = append(list, s)
 		}
 	}
@@ -50,20 +57,11 @@ func subscriptions() []feedStatus {
 var feedWake = make(chan struct{}, 1)
 var feedMu sync.Mutex
 
-func manageSubscription(w http.ResponseWriter, op, id, mode string, o DownloadOptions, settings SubscriptionSettings) {
+func manageSubscription(w http.ResponseWriter, op, id, mode, title string, o DownloadOptions, settings SubscriptionSettings) {
 	feedMu.Lock()
 	defer feedMu.Unlock()
 	fail := func(s string) { http.Error(w, s, 409) }
-	if op == "subscribe" {
-		p, ok := lookup(id)
-		if !ok || p.Gallery || id == "" || p.Playlist != id || !p.valid(mode) || !o.valid(p, mode) {
-			fail("Inspect a playlist and choose a supported format.")
-			return
-		}
-		if p.protected {
-			fail("Subscriptions cannot store a video password.")
-			return
-		}
+	if op == "subscribe" || op == "update-subscription" {
 		if settings.Minutes == 0 {
 			settings.Minutes = 60
 		}
@@ -73,6 +71,43 @@ func manageSubscription(w http.ResponseWriter, op, id, mode string, o DownloadOp
 		}
 		if _, err := regexp.Compile(settings.Filter); err != nil || len(settings.Filter) > 512 {
 			fail("Enter a valid title filter (up to 512 characters).")
+			return
+		}
+	}
+	if op == "update-subscription" {
+		if validateTitle(title) != nil || !validFolder(o.Folder) {
+			fail("Enter a valid name and folder.")
+			return
+		}
+		var data []byte
+		var f feed
+		if db.QueryRow("SELECT data FROM subscriptions WHERE id=?", id).Scan(&data) != nil || json.Unmarshal(data, &f) != nil {
+			fail("Subscription unavailable.")
+			return
+		}
+		f.SubscriptionSettings = settings
+		f.Title = title
+		f.Options.Folder = o.Folder
+		f.Revision++
+		f.Next = time.Now().Unix() + int64(settings.Minutes)*60
+		f.Status = "Watching for new videos"
+		if settings.Disabled {
+			f.Status = "Paused"
+		}
+		data, _ = json.Marshal(f)
+		if _, err := db.Exec("UPDATE subscriptions SET data=? WHERE id=?", data, id); err != nil {
+			fail("Could not update subscription.")
+		}
+		return
+	}
+	if op == "subscribe" {
+		p, ok := lookup(id)
+		if !ok || p.Gallery || id == "" || p.Playlist != id || !p.valid(mode) || !o.valid(p, mode) {
+			fail("Inspect a playlist and choose a supported format.")
+			return
+		}
+		if p.protected {
+			fail("Subscriptions cannot store a video password.")
 			return
 		}
 		var exists int
@@ -94,7 +129,7 @@ func manageSubscription(w http.ResponseWriter, op, id, mode string, o DownloadOp
 	}
 	q := "DELETE FROM subscriptions WHERE id=?"
 	if op == "check-subscription" {
-		q = "UPDATE subscriptions SET data=json_set(data,'$.Next',0,'$.Status','Checking…') WHERE id=?"
+		q = "UPDATE subscriptions SET data=json_set(data,'$.Next',0,'$.Status','Checking…') WHERE id=? AND coalesce(json_extract(data,'$.Disabled'),0)=0"
 	}
 	res, err := db.Exec(q, id)
 	if err != nil {
@@ -115,7 +150,7 @@ func pollSubscriptions() {
 	defer tick.Stop()
 	for {
 		for _, s := range subscriptions() {
-			if s.Next <= time.Now().Unix() {
+			if !s.Disabled && s.Next <= time.Now().Unix() {
 				checkFeed(s.ID)
 			}
 		}
@@ -133,6 +168,9 @@ func checkFeed(id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if f.Disabled {
+		return
+	}
 	var info sourceInfo
 	var p Preview
 	f.Status = "Could not refresh playlist"
@@ -163,11 +201,13 @@ func checkFeed(id string) {
 	saveFeed(&f, items)
 }
 func saveFeed(f *feed, items []playlistItem) {
+	feedMu.Lock()
+	defer feedMu.Unlock()
 	mu.Lock()
 	defer mu.Unlock()
 	active := map[string]bool{}
 	for _, j := range jobs {
-		if !standalone(j.Mode) && j.Status != "cancelled" && j.Status != "failed" {
+		if (j.Mode == f.Mode || !standalone(j.Mode) && !standalone(f.Mode)) && j.Status != "cancelled" && j.Status != "failed" {
 			active[j.Source] = true
 		}
 	}
@@ -179,7 +219,7 @@ func saveFeed(f *feed, items []playlistItem) {
 			break
 		}
 		f.Seen[entryKey(item.source)] = true
-		if active[item.source] {
+		if active[item.source] || existingMedia(item.source, f.Mode) {
 			continue
 		}
 		active[item.source] = true
@@ -195,7 +235,7 @@ func saveFeed(f *feed, items []playlistItem) {
 		return
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("UPDATE subscriptions SET data=? WHERE id=?", data, f.ID)
+	res, err := tx.Exec("UPDATE subscriptions SET data=? WHERE id=? AND coalesce(json_extract(data,'$.Revision'),0)=?", data, f.ID, f.Revision)
 	if err != nil {
 		return
 	}

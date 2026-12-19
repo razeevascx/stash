@@ -102,3 +102,45 @@ func TestPinterestPin(t *testing.T) {
 		t.Fatal("missing pin name")
 	}
 }
+
+func TestPinterestBoard(t *testing.T) {
+	for link, want := range map[string]bool{
+		"https://uk.pinterest.com/razeevascx/wallpaper/": true,
+		"https://www.pinterest.com/user/board/section/":  true,
+		"https://www.pinterest.com/pin/123/":             false,
+		"https://pin.it/example":                         false,
+		"https://fakepinterest.com/user/board/":          false,
+		"https://pinterest.com/user/":                    false,
+	} {
+		if pinterestBoard(link) != want {
+			t.Errorf("incorrect board detection for %s", link)
+		}
+	}
+}
+
+func TestPinterestBoardNames(t *testing.T) {
+	p := Preview{parent: "https://uk.pinterest.com/user/wallpaper/"}
+	input := `[3,"https://8.8.8.8/a.jpg",{"category":"pinterest","id":"opaque-id","board":{"name":"Wallpaper"}}]
+[3,"https://8.8.8.8/b.jpg",{"category":"pinterest","id":"another-id"}]`
+	readGallery(bufio.NewScanner(strings.NewReader(input)), &p)
+	if p.Title != "Wallpaper" || len(p.Items) != 2 || p.Items[0].Title == p.Items[1].Title {
+		t.Fatal("missing board title or repeated fallback names")
+	}
+}
+
+func TestAutomaticGalleryFallback(t *testing.T) {
+	setup(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	must(t, os.WriteFile(filepath.Join(dir, "yt-dlp"), []byte("#!/bin/sh\nexit 1\n"), 0700))
+	must(t, os.WriteFile(filepath.Join(dir, "gallery-dl"), []byte(`#!/bin/sh
+case " $* " in
+ *" extractor.generic.enabled=false "*) echo '[3,"https://127.0.0.1/photo.jpg",{"filename":"Photo"}]' ;;
+ *) exit 1 ;;
+esac
+`), 0700))
+	w := request("POST", "/api/inspect", `{"URL":"https://8.8.8.8/album"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Gallery":true`) {
+		t.Errorf("expected gallery preview, got %d", w.Code)
+	}
+}

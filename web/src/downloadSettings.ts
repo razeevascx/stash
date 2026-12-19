@@ -19,4 +19,9 @@ export type Subscription = {
   Title: string;
   Status: string;
   Next: number;
+  Filter: string;
+  Folder: string;
+  Minutes: number;
+  Disabled: boolean;
+  SkipMembers: boolean;
 };

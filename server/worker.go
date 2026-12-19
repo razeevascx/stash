@@ -89,9 +89,12 @@ func (p Preview) valid(m string) bool {
 	kind, option, paired := strings.Cut(m, ":")
 	if paired {
 		switch kind {
-		case "srt", "vtt":
+		case "srt", "vtt", "txt", "ttml", "sbv", "dfxp", "scc":
+			if p.Playlist != "" {
+				return languageCode.MatchString(option) && option != "live_chat" && option != "all"
+			}
 			return slices.ContainsFunc(p.Captions, func(c Caption) bool { return c.Code == option })
-		case "mp4", "mkv":
+		case "mp4", "mkv", "ios":
 			m = option
 		default:
 			return false
@@ -101,7 +104,7 @@ func (p Preview) valid(m string) bool {
 	} else if slices.Contains([]string{"audio", "mp3", "m4a", "opus", "flac", "wav"}, m) {
 		return p.Audio
 	}
-	if m == "best" {
+	if m == "best" || m == "worst" {
 		return p.Video
 	}
 	for _, h := range p.Heights {
@@ -123,10 +126,18 @@ func processGroup(cmd *exec.Cmd) {
 	cmd.WaitDelay = 2 * time.Second
 }
 func thumb(ctx context.Context, s string) string {
+	b := previewImage(ctx, s, 512000)
+	if b == nil {
+		return ""
+	}
+	return "data:" + http.DetectContentType(b) + ";base64," + base64.StdEncoding.EncodeToString(b)
+}
+
+func previewImage(ctx context.Context, s string, limit int64) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	if !validURL(ctx, s) {
-		return ""
+		return nil
 	}
 	c := http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 4 || !validURL(ctx, r.URL.String()) {
@@ -137,18 +148,18 @@ func thumb(ctx context.Context, s string) string {
 	r, _ := http.NewRequestWithContext(ctx, "GET", s, nil)
 	res, e := c.Do(r)
 	if e != nil {
-		return ""
+		return nil
 	}
 	defer res.Body.Close()
-	b, e := io.ReadAll(io.LimitReader(res.Body, 512001))
-	if e != nil || len(b) > 512000 {
-		return ""
+	b, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if e != nil || int64(len(b)) > limit || res.StatusCode != http.StatusOK {
+		return nil
 	}
 	switch typ := http.DetectContentType(b); typ {
-	case "image/jpeg", "image/webp", "image/png":
-		return "data:" + typ + ";base64," + base64.StdEncoding.EncodeToString(b)
+	case "image/jpeg", "image/webp", "image/png", "image/gif":
+		return b
 	}
-	return ""
+	return nil
 }
 
 type limited struct{ buf bytes.Buffer }
@@ -175,39 +186,48 @@ func summary(s string) string {
 	return "Media unavailable. Check the link or try again later."
 }
 func inspect(w http.ResponseWriter, r *http.Request, s, password string, cookies, gallery bool) {
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	defer cancel()
-	fail := func(msg string) { http.Error(w, msg, 400) }
-	if !validURL(ctx, s) {
-		fail(denied)
+	p, msg := inspectSource(r.Context(), s, password, cookies, gallery)
+	if msg != "" {
+		http.Error(w, msg, 400)
 		return
+	}
+	if p.Playlist != "" {
+		s = p.Playlist
+	}
+	sendPreview(w, s, p)
+}
+
+func inspectSource(parent context.Context, s, password string, cookies, gallery bool) (Preview, string) {
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	defer cancel()
+
+	if !validURL(ctx, s) {
+		return Preview{}, denied
 	}
 	select {
 	case inspection <- true:
 		defer func() { <-inspection }()
 	default:
-		fail("Busy inspecting links. Try again shortly.")
-		return
+		return Preview{}, "Busy inspecting links. Try again shortly."
 	}
 	var info sourceInfo
-	useGallery := gallery || galleryExtension(s) != ""
+	var videoError string
+	useGallery := gallery || galleryExtension(s) != "" || pinterestBoard(s)
 	if !useGallery {
-		if msg := readSource(ctx, s, password, cookies, &info); msg != "" {
-			if !pinterestPin(s) || ctx.Err() != nil {
-				fail(msg)
-				return
-			}
-			useGallery = true
+		videoError = readSource(ctx, s, password, cookies, &info)
+		if videoError != "" && (ctx.Err() != nil || password != "") {
+			return Preview{}, videoError
 		}
 	}
-	if useGallery {
-		p, msg := inspectGallery(ctx, s, cookies)
+	if useGallery || videoError != "" {
+		p, msg := inspectGallery(ctx, s, cookies, gallery)
 		if msg != "" {
-			fail(msg)
-			return
+			if videoError != "" && !pinterestPin(s) {
+				msg = videoError
+			}
+			return Preview{}, msg
 		}
-		sendPreview(w, p.Playlist, p)
-		return
+		return p, ""
 	}
 	p := Preview{Title: clean(info.Title), Source: info.Extractor, Duration: info.Duration, Size: info.Filesize, Heights: []int{}, expires: time.Now().Add(30 * time.Minute)}
 	if p.Size == 0 {
@@ -267,17 +287,16 @@ func inspect(w http.ResponseWriter, r *http.Request, s, password string, cookies
 	p.cookies = cookies
 	if info.Type == "playlist" || info.Type == "multi_video" {
 		if !playlistPreview(s, &p, info.Entries) {
-			fail("No accessible videos were found in this playlist.")
-			return
+			return Preview{}, "No accessible videos were found in this playlist."
 		}
-		s = p.Playlist
+
 	}
 	if p.Playlist == "" {
 		p.HasThumbnail = info.Thumbnail != ""
 		p.Captions = captionChoices(info.Subtitles, info.Automatic)
 	}
 	p.Thumb = thumb(ctx, info.Thumbnail)
-	sendPreview(w, s, p)
+	return p, ""
 }
 func sendPreview(w http.ResponseWriter, s string, p Preview) {
 	cacheMu.Lock()
@@ -314,6 +333,8 @@ func clean(s string) string {
 }
 
 type DownloadOptions struct {
+	Codec, CaptionSource                           string
+	Bitrate                                        int
 	ImageFormat                                    string
 	ImageSize                                      int
 	Folder, Prefix, Start, End, Preset, Downloader string
@@ -324,7 +345,7 @@ type DownloadOptions struct {
 }
 
 func (o DownloadOptions) valid(p Preview, mode string) bool {
-	if o.outputError(mode, p.Duration) != nil || o.Cookies != p.cookies {
+	if !o.validEncoding(mode) || o.outputError(mode, p.Duration) != nil || o.Cookies != p.cookies {
 		return false
 	}
 	if !slices.Contains([]string{"", "500K", "1M", "2M", "5M", "10M"}, o.Rate) {
@@ -338,7 +359,7 @@ func (o DownloadOptions) valid(p Preview, mode string) bool {
 	if standalone(mode) || mode == "gallery" {
 		return !o.Metadata && !o.Chapters && !o.Artwork && o.Subtitle == "" && (mode != "gallery" || o.Downloader == "")
 	}
-	if o.Artwork && !(strings.HasPrefix(mode, "mp4:") || strings.HasPrefix(mode, "mkv:") || slices.Contains([]string{"mp3", "m4a", "flac", "opus"}, mode)) {
+	if o.Artwork && !(strings.HasPrefix(mode, "ios:") || strings.HasPrefix(mode, "mp4:") || strings.HasPrefix(mode, "mkv:") || slices.Contains([]string{"mp3", "m4a", "flac", "opus"}, mode)) {
 		return false
 	}
 	if o.Subtitle != "" && (!p.valid("srt:"+o.Subtitle) || !p.valid(mode) || slices.Contains([]string{"audio", "mp3", "m4a", "flac", "opus", "wav"}, mode)) {
@@ -348,6 +369,12 @@ func (o DownloadOptions) valid(p Preview, mode string) bool {
 }
 func (o DownloadOptions) args(mode string) []string {
 	args := format(mode)
+	if o.Codec != "" {
+		args[len(args)-1] = videoSelector(mode, o.Codec)
+	}
+	if o.Bitrate != 0 {
+		args = append(args, "--audio-quality", strconv.Itoa(o.Bitrate)+"K")
+	}
 	if o.Downloader == "aria2c" {
 		args = append(args, "--downloader", "http:aria2c", "--downloader-args", "aria2c:--no-conf=true --no-netrc=true --check-certificate=true --follow-metalink=false --follow-torrent=false")
 	}
@@ -382,6 +409,12 @@ func (o DownloadOptions) args(mode string) []string {
 	if o.Subtitle != "" {
 		args = append(args, "--embed-subs", "--write-subs", "--write-auto-subs", "--sub-langs", "^"+o.Subtitle+"$", "--sub-format", "vtt/srt/best")
 	}
+	switch o.CaptionSource {
+	case "manual":
+		args = append(args, "--no-write-auto-subs")
+	case "auto":
+		args = append(args, "--no-write-subs")
+	}
 	return args
 }
 
@@ -391,28 +424,34 @@ func format(mode string) []string {
 	switch kind {
 	case "jpg", "png":
 		return []string{"--skip-download", "--write-thumbnail", "--convert-thumbnails", kind}
-	case "srt", "vtt":
-		return []string{"--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "^" + option + "$", "--sub-format", kind + "/vtt/best", "--convert-subs", kind}
+	case "srt", "vtt", "txt", "ttml", "sbv", "dfxp", "scc":
+		if kind == "txt" {
+			kind = "srt"
+		}
+		args = []string{"--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "^" + option + "$", "--sub-format", kind}
+		if kind == "vtt" || kind == "srt" {
+			args[len(args)-1] += "/vtt/best"
+			args = append(args, "--convert-subs", kind)
+		}
+		return args
 	case "mp3", "m4a", "opus", "wav", "flac":
 		return []string{"-f", "ba/b", "-x", "--audio-format", kind}
 	case "audio":
 		return []string{"-f", "ba/b", "-x"}
-	case "mp4", "mkv":
-		mode = option
+	case "mp4", "mkv", "ios":
+		if kind == "ios" {
+			kind = "mp4"
+		}
 		args = []string{"--merge-output-format", kind, "--remux-video", kind}
 		if kind == "mp4" {
 			args = append(args, "-S", "vcodec:h264,lang,quality,res,fps,hdr:12,acodec:aac")
 		}
 	}
-	limit := ""
-	if mode != "best" {
-		limit = "[height<=" + mode + "]"
-	}
-	return append(args, "-f", "bv"+limit+"+ba/b"+limit+"/bv"+limit)
+	return append(args, "-f", videoSelector(mode, ""))
 }
 func standalone(mode string) bool {
 	kind, _, _ := strings.Cut(mode, ":")
-	return slices.Contains([]string{"jpg", "png", "srt", "vtt"}, kind)
+	return kind == "jpg" || kind == "png" || captionFormat(kind)
 }
 func download(ctx context.Context, j *Job) {
 	dir, _ := filepath.Abs(filepath.Join(stage, j.ID))
@@ -436,8 +475,16 @@ func download(ctx context.Context, j *Job) {
 			}
 		}
 		j.Error = message
-		save(j)
+		if j.Status == "complete" {
+			if err := finishJob(j); err != nil {
+				panic("cannot finalize file")
+			}
+			jobs = slices.DeleteFunc(jobs, func(candidate *Job) bool { return candidate == j })
+		} else {
+			save(j)
+		}
 		if j.Status != "paused" {
+			notifyTelegram(j)
 			os.RemoveAll(dir)
 		}
 		running[j.ID]()
@@ -476,7 +523,18 @@ func download(ctx context.Context, j *Job) {
 			return
 		}
 	} else {
-		args := append(j.Options.args(j.Mode), "--continue", "--match-filters", "!playlist", "--abort-on-unavailable-fragments", "--no-mtime", "-o", "item.%(ext)s", "--no-simulate", "--newline", "--progress", "--progress-template", "download:D %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s", "--print", "before_dl:START", "--print", "post_process:PROCESS", "--print", "after_move:FILE %(filepath)j", "--", j.Source)
+		downloadOptions := j.Options
+		if downloadOptions.CaptionSource == "prefer-auto" {
+			var info sourceInfo
+			_, code, _ := strings.Cut(j.Mode, ":")
+			if code == "" || downloadOptions.Subtitle != "" {
+				code = downloadOptions.Subtitle
+			}
+			if readSource(ctx, j.Source, j.password, downloadOptions.Cookies, &info) == "" && len(info.Automatic[code]) > 0 {
+				downloadOptions.CaptionSource = "auto"
+			}
+		}
+		args := append(downloadOptions.args(j.Mode), "--continue", "--match-filters", "!playlist", "--abort-on-unavailable-fragments", "--no-mtime", "-o", "item.%(ext)s", "--no-simulate", "--newline", "--progress", "--progress-template", "download:D %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s", "--print", "before_dl:START", "--print", "post_process:PROCESS", "--print", "after_move:FILE %(filepath)j", "--", j.Source)
 		if j.Protected && j.password == "" {
 			message = "Password expired after restart. Add this link again."
 			return
@@ -536,7 +594,11 @@ func download(ctx context.Context, j *Job) {
 			name = "item." + kind
 			if option != "" {
 				message = "This caption track is unavailable. Try a different language or format."
-				if os.Rename(filepath.Join(dir, "item."+option+"."+kind), filepath.Join(dir, name)) != nil {
+				if kind == "txt" {
+					if captionText(filepath.Join(dir, "item."+option+".srt"), filepath.Join(dir, name)) != nil {
+						return
+					}
+				} else if os.Rename(filepath.Join(dir, "item."+option+"."+kind), filepath.Join(dir, name)) != nil {
 					return
 				}
 			} else {
@@ -546,12 +608,15 @@ func download(ctx context.Context, j *Job) {
 	}
 	kind, option, _ := strings.Cut(j.Mode, ":")
 	ext := filepath.Ext(name)
+	if kind == "ios" {
+		kind = "mp4"
+	}
 	if (kind == "mp4" || kind == "mkv") && ext != "."+kind {
 		message = "Could not remux this video. Try the original format."
 		return
 	}
 	src := filepath.Join(dir, "item"+ext)
-	if !supported(name) || filepath.Base(name) != "item"+ext {
+	if (!supported(name) && !(kind == "txt" && name == "item.txt")) || filepath.Base(name) != "item"+ext {
 		return
 	}
 	if j.Options.Start != "" || j.Options.End != "" {
@@ -575,7 +640,7 @@ func download(ctx context.Context, j *Job) {
 		return
 	}
 	title := clean(j.Title)
-	if kind == "srt" || kind == "vtt" {
+	if captionFormat(kind) {
 		title += "." + option
 	}
 	j.File = filepath.Join(j.Options.Folder, title+" ["+j.ID[:12]+"]"+ext)

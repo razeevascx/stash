@@ -38,11 +38,15 @@ func seconds(s string) (int, error) {
 	}
 	return total, nil
 }
+func validFolder(name string) bool {
+	lower := strings.ToLower(name)
+	return name == "" || len(name) <= 100 && name == clean(name) && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "@") && !strings.HasPrefix(lower, "metube.") && lower != "metube" && filepath.Base(name) == name
+}
 func (o DownloadOptions) outputError(mode string, duration float64) error {
 	if o.Downloader != "" && (o.Downloader != "aria2c" || !ariaAvailable()) {
 		return errors.New("Downloader unavailable.")
 	}
-	if !slices.Contains([]string{"", "Videos", "Music", "Podcasts", "Courses", "Clips", "Images"}, o.Folder) {
+	if !validFolder(o.Folder) {
 		return errors.New("Unknown download folder.")
 	}
 	if o.Prefix != "" && (len(o.Prefix) > 48 || clean(o.Prefix) != o.Prefix) {

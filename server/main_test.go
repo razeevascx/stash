@@ -52,14 +52,14 @@ func TestRecovery(t *testing.T) {
 	must(t, os.WriteFile(src, []byte("movie"), 0600))
 	must(t, os.Link(src, "media/film.mp4"))
 	restore()
-	if jobs[0].Status != "failed" || jobs[1].Status != "complete" || jobs[2].ID != "first" || jobs[3].Status != "queued" {
+	if len(jobs) != 3 || jobs[0].Status != "failed" || jobs[1].ID != "first" || jobs[2].Status != "queued" {
 		t.Fatal("wrong recovery state")
 	}
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
 		t.Fatal("orphaned staging")
 	}
-	if w := request("POST", "/api/clear", `{"ID":"linked"}`); w.Code != 200 || len(library()) != 1 {
-		t.Fatal("clear removed file")
+	if w := request("POST", "/api/clear", `{"ID":"linked"}`); w.Code != 409 || len(library()) != 1 {
+		t.Fatal("recovered file must leave the queue")
 	}
 }
 func TestLimit(t *testing.T) {
@@ -259,10 +259,10 @@ fi
 		t.Fatal("resume rejected")
 	}
 	wait(run())
-	if jobs[0].Status != "complete" || len(library()) != 1 {
+	if len(jobs) != 0 || len(library()) != 1 || !existingMedia("test", "best") {
 		t.Fatal("resume failed")
 	}
-	b, e := os.ReadFile(filepath.Join(media, jobs[0].File))
+	b, e := os.ReadFile(filepath.Join(media, library()[0].Name))
 	must(t, e)
 	if string(b) != "firstsecond" {
 		t.Fatal("checkpoint lost")

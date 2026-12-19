@@ -1,8 +1,24 @@
-import { Moon, Sun, Settings, Palette, Download, Server } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ImageIcon,
+  Film,
+  Moon,
+  Sun,
+  Settings,
+  Palette,
+  Send,
+  Download,
+  Server,
+} from "lucide-react";
+import { SubscriptionEditor } from "./SubscriptionEditor";
+import { useBatch } from "./useBatch";
+import { BatchActions } from "./BatchActions";
 import { post } from "./post";
 import { URLTools } from "./URLTools";
 import { AdvancedOptions } from "./AdvancedOptions";
 import { defaults, type Subscription } from "./downloadSettings";
+import { ImageViewer } from "./ImageViewer";
 import { MediaPlayer } from "./MediaPlayer";
 import { duration } from "./duration";
 import { useLayoutEffect, useEffect, useState, useRef } from "react";
@@ -14,6 +30,7 @@ import { Lightbox } from "./hangry/components/lightbox";
 import { Landscape } from "./Landscape";
 
 type Media = {
+  Cover?: string;
   Title?: string;
   ID: string;
   Name: string;
@@ -63,6 +80,12 @@ type Preview = {
   Audio: boolean;
   Video: boolean;
 };
+function availableIndices(preview?: Preview | null) {
+  return (
+    preview?.Items?.flatMap((item, i) => (item.Unavailable ? [] : [i])) ?? []
+  );
+}
+
 const paths = {
   share: "M12 15V3m-4 4 4-4 4 4M5 11H4v10h16V11h-1",
   pencil: "M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1z M14 6l4 4",
@@ -184,11 +207,11 @@ function Thumbnail({
   const [frameFailed, setFrameFailed] = useState(false);
   const [visible, setVisible] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const cover = job?.Cover && !coverFailed;
+  const cover = !coverFailed && (file?.Cover || (job?.Cover && job.ID));
   const image = file && mediaType(file.Name) === "Images";
   const captions = file
     ? mediaType(file.Name) === "Captions"
-    : job?.Mode.match(/^(srt|vtt):/);
+    : job?.Mode.match(/^(srt|vtt|txt|ttml|sbv|scc|dfxp):/);
   const frame = !cover && file && !audio && !image && !captions && !frameFailed;
   useEffect(() => {
     if (!frame || visible) return;
@@ -220,7 +243,7 @@ function Thumbnail({
         <img
           loading="lazy"
           alt=""
-          src={"api/cover/" + job.ID}
+          src={"api/cover/" + cover}
           onError={() => setCoverFailed(true)}
         />
       ) : (
@@ -243,14 +266,74 @@ function Thumbnail({
   );
 }
 
-function Player({ file, title }: { file: Media; title: string }) {
+function Player({
+  file: initial,
+  files,
+  titleFor,
+}: {
+  file: Media;
+  files: Media[];
+  titleFor: (file: Media) => string;
+}) {
+  const [id, setId] = useState(initial.ID);
+  const type = mediaType(initial.Name);
+  const group = files.filter((f) => mediaType(f.Name) === type);
+  const file = group.find((f) => f.ID === id) ?? initial;
+  const index = group.indexOf(file);
+  const title = titleFor(file);
+  const kind = type === "Images" ? "image" : type.toLowerCase();
+  function move(step: number) {
+    setId(group[(index + step + group.length) % group.length].ID);
+  }
   return (
     <>
-      <MediaPlayer
-        src={"files/" + file.ID}
-        title={title}
-        audio={mediaType(file.Name) === "Audio"}
-      />
+      <div
+        className="viewer-stage"
+        data-kind={kind}
+        onKeyDown={(e) => {
+          if (
+            kind !== "image" ||
+            group.length < 2 ||
+            e.ctrlKey ||
+            e.metaKey ||
+            e.altKey
+          )
+            return;
+          if (e.key === "ArrowLeft") move(-1);
+          else if (e.key === "ArrowRight") move(1);
+          else return;
+          e.preventDefault();
+        }}
+      >
+        {kind === "image" ? (
+          <ImageViewer key={file.ID} src={"files/" + file.ID} title={title} />
+        ) : (
+          <MediaPlayer
+            key={file.ID}
+            src={"files/" + file.ID}
+            title={title}
+            audio={type === "Audio"}
+          />
+        )}
+        {group.length > 1 && (
+          <>
+            <button
+              className="viewer-prev"
+              aria-label={"Previous " + kind}
+              onClick={() => move(-1)}
+            >
+              <ChevronLeft />
+            </button>
+            <button
+              className="viewer-next"
+              aria-label={"Next " + kind}
+              onClick={() => move(1)}
+            >
+              <ChevronRight />
+            </button>
+          </>
+        )}
+      </div>
       <div className="player-footer">
         <strong title={title}>{title}</strong>
         <small>
@@ -395,11 +478,12 @@ function CardTitle({
   );
 }
 const audioFormats = ["audio", "mp3", "m4a", "opus", "flac", "wav"];
-const defaultHeights = [2160, 1440, 1080, 720, 480, 360];
+const defaultHeights = [2160, 1440, 1080, 720, 480, 360, 240];
+const captionFormats = ["srt", "vtt", "txt", "ttml", "sbv", "scc", "dfxp"];
 const imageFormats = ["jpg", "png"];
 function mediaType(name: string) {
   if (/\.(jpe?g|png|webp|gif|avif)$/i.test(name)) return "Images";
-  if (/\.(srt|vtt)$/i.test(name)) return "Captions";
+  if (/\.(srt|vtt|txt|ttml|sbv|scc|dfxp)$/i.test(name)) return "Captions";
   return /\.(mp3|opus|wav|m4a|flac|ogg|oga|aac|weba|aiff|wma)$/i.test(name)
     ? "Audio"
     : "Video";
@@ -425,6 +509,7 @@ function readPreferences() {
     /* Private browsing can disable storage. */
   }
   return {
+    systemTheme: saved?.systemTheme === true,
     light: saved?.light === true,
     landscape: saved?.landscape !== false,
     advanced: saved?.advanced === true,
@@ -432,14 +517,152 @@ function readPreferences() {
   };
 }
 
+type BotStatus = {
+  username?: string;
+  link?: string;
+  paired?: boolean;
+  offline?: boolean;
+};
+
+function TelegramSettings() {
+  const [status, setStatus] = useState<BotStatus>();
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const connected = !!status?.username;
+  useEffect(() => {
+    if (busy || editing || status?.paired) return;
+    const controller = new AbortController();
+    let timer: number;
+    async function refresh() {
+      try {
+        const result = await (
+          await post("api/telegram", { action: "status" }, controller.signal)
+        ).json();
+        if (controller.signal.aborted) return;
+        setStatus(result);
+        setError("");
+        if (result.link) timer = window.setTimeout(refresh, 3000);
+      } catch {
+        if (!controller.signal.aborted) {
+          setError("Could not load Telegram settings. Retrying…");
+          timer = window.setTimeout(refresh, 5000);
+        }
+      }
+    }
+    void refresh();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [busy, editing, status?.paired]);
+  async function change(action: "connect" | "disconnect", token?: string) {
+    setBusy(true);
+    setError("");
+    try {
+      setStatus(await (await post("api/telegram", { action, token })).json());
+      setEditing(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not update the bot.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section aria-labelledby="integrations-heading">
+      <h3 id="integrations-heading">
+        <Send size={17} />
+        Integrations
+      </h3>
+      <PreferenceSwitch
+        label="Telegram bot"
+        description={
+          connected
+            ? `@${status?.username} · ${status?.paired ? "Paired" : "Waiting for pairing"}`
+            : "Send a public link in a private chat and get the file back."
+        }
+        checked={connected || editing}
+        disabled={!status || busy}
+        onChange={(value) => {
+          if (connected) {
+            void change("disconnect");
+            return;
+          }
+          setEditing(value);
+          setError("");
+        }}
+      />
+      {editing && (
+        <form
+          className="bot-connect"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const token = String(new FormData(form).get("token"));
+            form.reset();
+            void change("connect", token);
+          }}
+        >
+          <small>
+            Create a dedicated bot with{" "}
+            <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">
+              @BotFather
+            </a>
+            . Anyone with access to Stash can manage this integration.
+          </small>
+          <input
+            type="password"
+            name="token"
+            autoComplete="off"
+            placeholder="Bot token"
+            aria-label="Bot token"
+            required
+            disabled={busy}
+          />
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? "Checking…" : "Connect"}
+          </button>
+        </form>
+      )}
+      {status?.link && (
+        <small className="bot-note">
+          <a href={status.link} target="_blank" rel="noreferrer">
+            Open Telegram
+          </a>{" "}
+          and press Start to pair your private chat. Keep this link private.
+        </small>
+      )}
+      {status?.paired && (
+        <small className="bot-note">
+          Send one link at a time. Files over 50 MB stay in the Library. Turning
+          this off removes the saved token and pairing.
+        </small>
+      )}
+      {status?.offline && (
+        <small className="bot-note">
+          Telegram is unavailable. Retrying… Check that only Stash is running
+          this bot.
+        </small>
+      )}
+      {error && (
+        <small className="bot-note" role="alert">
+          {error}
+        </small>
+      )}
+    </section>
+  );
+}
+
 function PreferenceSwitch({
   label,
   description,
+  disabled,
   checked,
   onChange,
 }: {
   label: string;
-  description: string;
+  description?: string;
+  disabled?: boolean;
   checked: boolean;
   onChange: (value: boolean) => void;
 }) {
@@ -447,11 +670,12 @@ function PreferenceSwitch({
     <label>
       <span>
         {label}
-        <small>{description}</small>
+        {description && <small>{description}</small>}
       </span>
       <input
         type="checkbox"
         role="switch"
+        disabled={disabled}
         aria-label={label}
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
@@ -462,23 +686,30 @@ function PreferenceSwitch({
 
 export default function App() {
   const [preferences, setPreferences] = useState(readPreferences);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const preferencesDialog = useRef<HTMLDialogElement>(null);
-  const themeLabel = preferences.light
-    ? "Switch to dark mode"
-    : "Switch to light mode";
+  const [systemLight, setSystemLight] = useState(
+    () => matchMedia("(prefers-color-scheme: light)").matches,
+  );
+  useEffect(() => {
+    const query = matchMedia("(prefers-color-scheme: light)");
+    const sync = () => setSystemLight(query.matches);
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+  const light = preferences.systemTheme ? systemLight : preferences.light;
+  const themeLabel = light ? "Switch to dark mode" : "Switch to light mode";
   useLayoutEffect(() => {
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", preferences.light ? "#f8f7f5" : "#101011");
-    document.documentElement.dataset.theme = preferences.light
-      ? "light"
-      : "dark";
+      ?.setAttribute("content", light ? "#f8f7f5" : "#101011");
+    document.documentElement.dataset.theme = light ? "light" : "dark";
     try {
       localStorage.setItem(preferenceKey, JSON.stringify(preferences));
     } catch {
       /* Keep settings in memory. */
     }
-  }, [preferences]);
+  }, [preferences, light]);
   const [data, setData] = useState<Snapshot>({
     jobs: [],
     files: [],
@@ -489,6 +720,7 @@ export default function App() {
   const [url, setUrl] = useState("");
   const [names, setNames] = useState<Record<number, string>>({});
   const [preview, show] = useState<Preview>();
+  const lastEntry = useRef<number | null>(null);
   const [selectedVideos, selectVideos] = useState<Set<number>>(new Set());
   const [extras, setExtras] = useState({
     Metadata: false,
@@ -505,6 +737,9 @@ export default function App() {
   const [preferredMode, choose] = useState("best");
   const [imageSize, setImageSize] = useState("original");
   const [imageFormat, setImageFormat] = useState("original");
+  const [codec, setCodec] = useState("");
+  const [bitrate, setBitrate] = useState("");
+  const [captionSource, setCaptionSource] = useState("");
   const [container, setContainer] = useState("original");
   const [language, setLanguage] = useState("");
   const [error, warn] = useState("");
@@ -548,16 +783,25 @@ export default function App() {
   useEffect(() => {
     const stream = new EventSource("events");
     let last: Map<string, string> | undefined;
+    let knownFiles: Set<string> | undefined;
     stream.onmessage = (e) => {
       const next: Snapshot = JSON.parse(e.data);
       if (last)
         for (const job of next.jobs) {
           if (!last.has(job.ID) || last.get(job.ID) === job.Status) continue;
-          if (job.Status === "complete")
-            toast.success("Download complete", { description: job.Title });
           if (job.Status === "failed")
             toast.error("Download failed", { description: job.Error });
         }
+      if (knownFiles) {
+        const added = next.files.filter((f) => !knownFiles?.has(f.ID));
+        if (added.length === 1)
+          toast.success("Download complete", {
+            description: added[0].Title || fileTitle(added[0].Name),
+          });
+        else if (added.length > 1)
+          toast.success(added.length + " files added to Library");
+      }
+      knownFiles = new Set(next.files.map((f) => f.ID));
       last = new Map(next.jobs.map((job) => [job.ID, job.Status]));
       setData(next);
       connect(true);
@@ -590,8 +834,9 @@ export default function App() {
         ).json();
         if (!controller.signal.aborted) {
           show(p);
-          if (p.Gallery && p.Items?.length === 1) selectVideos(new Set([0]));
-          setLanguage(p.Captions?.[0]?.Code ?? "");
+          lastEntry.current = null;
+          selectVideos(new Set(availableIndices(p)));
+          setLanguage(p.Captions?.[0]?.Code ?? (p.Playlist ? "en" : ""));
         }
       } catch (e) {
         if (!controller.signal.aborted) warn((e as Error).message);
@@ -654,16 +899,13 @@ export default function App() {
         setView("Queue");
         if (path === "api/playlist") {
           const result = await response.json();
-          const message = `Queued ${result.Added} ${gallery ? "image" : "video"}${result.Added === 1 ? "" : "s"}${settings.Paused ? " · Paused" : ""}`;
+          const message = `Queued ${result.Added} ${gallery ? "image" : "download"}${result.Added === 1 ? "" : "s"}`;
           if (result.Skipped)
             toast.warning(message, {
               description: `Skipped ${result.Skipped} due to limits or duplicates.`,
             });
           else toast.success(message);
-        } else
-          toast.success(
-            settings.Paused ? "Added to queue · Paused" : "Download queued",
-          );
+        } else toast.success("Download queued");
       } else if (path.startsWith("files/")) toast.success("File deleted");
       else {
         if (path === "api/retry") setView("Queue");
@@ -694,14 +936,7 @@ export default function App() {
   }
   const low = data.free < data.reserve;
   const byFilename = new Map(data.files.map((f) => [f.Name, f]));
-  const byOutput = new Map(
-    data.jobs.filter((j) => j.Status === "complete").map((j) => [j.File, j]),
-  );
-  const titleFor = (f: Media) =>
-    f.Title ||
-    (mediaType(f.Name) === "Captions"
-      ? fileTitle(f.Name)
-      : byOutput.get(f.Name)?.Title || fileTitle(f.Name));
+  const titleFor = (f: Media) => f.Title || fileTitle(f.Name);
   const files = data.files
     .filter((f) => filter === "All files" || filter === mediaType(f.Name))
     .filter((f) => matches(f.Name, titleFor(f)))
@@ -714,7 +949,11 @@ export default function App() {
             ? a.Date - b.Date
             : b.Date - a.Date,
     );
-  const active = data.jobs.filter((j) => j.Status !== "complete");
+  const queueBatch = useBatch(),
+    libraryBatch = useBatch(),
+    feedBatch = useBatch();
+  const batchProps = { ask, disabled: busy || !online };
+  const active = data.jobs;
   const retryable = active.filter((job) =>
     ["failed", "cancelled"].includes(job.Status),
   );
@@ -778,26 +1017,28 @@ export default function App() {
     (j) => j.Status === "queued" || j.Status === "downloading",
   );
   const canResumeAll = active.some((j) => j.Status === "paused");
-  const canCancelAll =
-    canPauseAll ||
-    canResumeAll ||
-    active.some((j) => j.Status === "processing" || j.Status === "pausing");
-  const available =
-    preview?.Items?.flatMap((item, i) => (item.Unavailable ? [] : [i])) ?? [];
+  const cancellable = active.filter((job) =>
+    ["queued", "downloading", "paused", "processing", "pausing"].includes(
+      job.Status,
+    ),
+  );
+  const available = availableIndices(preview);
   const allSelected =
     available.length > 0 && selectedVideos.size === available.length;
   const heights = preview?.Heights ?? defaultHeights;
   const tracks = preview?.Captions ?? [];
+  const playlistTracks = !!preview?.Playlist && !gallery;
   const supported =
     !preview ||
     (audioFormats.includes(preferredMode)
       ? preview.Audio
       : imageFormats.includes(preferredMode)
         ? preview.HasThumbnail
-        : ["srt", "vtt"].includes(preferredMode)
-          ? tracks.length > 0
+        : captionFormats.includes(preferredMode)
+          ? tracks.length > 0 || playlistTracks
           : preview.Video &&
             (preferredMode === "best" ||
+              preferredMode === "worst" ||
               heights.includes(Number(preferredMode))));
   const mode = gallery
     ? "gallery"
@@ -807,7 +1048,7 @@ export default function App() {
         ? "best"
         : "audio";
   const audio = audioFormats.includes(mode);
-  const captions = mode === "srt" || mode === "vtt";
+  const captions = captionFormats.includes(mode);
   const image = imageFormats.includes(mode);
   const singleImage =
     preview?.Gallery && preview.Items?.length === 1
@@ -827,7 +1068,20 @@ export default function App() {
     ((type === "Video" && container !== "original") ||
       (audio && ["mp3", "m4a", "flac", "opus"].includes(mode))) &&
     (!preview || preview.Playlist || preview.HasThumbnail);
+  const bitrates =
+    mode === "mp3"
+      ? ["", "320", "192", "128"]
+      : mode === "m4a"
+        ? ["", "192", "128"]
+        : [];
   const options = {
+    Codec: type === "Video" && container !== "ios" ? codec : "",
+    Bitrate: bitrates.includes(bitrate) ? Number(bitrate) : 0,
+    CaptionSource:
+      captions ||
+      (type === "Video" && tracks.some((t) => t.Code === extras.Subtitle))
+        ? captionSource
+        : "",
     ImageSize: gallery && imageSize !== "original" ? Number(imageSize) : 0,
     ImageFormat: gallery && imageFormat !== "original" ? imageFormat : "",
     Folder: settings.Folder,
@@ -836,7 +1090,6 @@ export default function App() {
     End: canEmbed ? settings.End.trim() : "",
     Split: canEmbed && settings.Split,
     Sponsor: canEmbed && settings.Sponsor,
-    Paused: settings.Paused,
     Limit: Number(settings.Limit),
     Preset: canEmbed ? settings.Preset : "",
     Cookies: useCookies,
@@ -850,6 +1103,7 @@ export default function App() {
         ? extras.Subtitle
         : "",
   };
+  const automaticOptions = { ...options, Paused: settings.Paused };
   const output = captions
     ? mode + ":" + language
     : type === "Video" && container !== "original"
@@ -879,7 +1133,7 @@ export default function App() {
           </button>
         </div>
       )}
-      {queue && canCancelAll && (
+      {queue && cancellable.length > 1 && (
         <div className="queue-actions" role="group" aria-label="Queue controls">
           {canPauseAll && (
             <button
@@ -952,16 +1206,23 @@ export default function App() {
               title={themeLabel}
               aria-label={themeLabel}
               onClick={() =>
-                setPreferences({ ...preferences, light: !preferences.light })
+                setPreferences({
+                  ...preferences,
+                  systemTheme: false,
+                  light: !light,
+                })
               }
             >
-              {preferences.light ? <Moon /> : <Sun />}
+              {light ? <Moon /> : <Sun />}
             </button>
             <button
               title="Settings"
               aria-label="Settings"
               aria-haspopup="dialog"
-              onClick={() => preferencesDialog.current?.showModal()}
+              onClick={() => {
+                setSettingsOpen(true);
+                preferencesDialog.current?.showModal();
+              }}
             >
               <Settings />
             </button>
@@ -970,7 +1231,7 @@ export default function App() {
       </header>
       <main className="wrap">
         <section className="composer">
-          {preferences.landscape && <Landscape lightMode={preferences.light} />}
+          {preferences.landscape && <Landscape lightMode={light} />}
           <div className="input url">
             <Icon name={queue ? "link" : "search"} />
             <input
@@ -1053,101 +1314,7 @@ export default function App() {
                 />
               </div>
             )}
-          </div>
-          {queue && (
-            <div role="status" className={error ? "error" : "loading"}>
-              {error || (!preview && url.trim() ? "Inspecting link…" : "")}
-            </div>
-          )}
-          {queue && (
-            <>
-              {preview && (
-                <div className="card preview">
-                  <div className="row">
-                    {preview.Thumb && <img alt="" src={preview.Thumb} />}
-                    <div>
-                      {preview.Playlist && !singleImage ? (
-                        <strong title={preview.Title}>{preview.Title}</strong>
-                      ) : (
-                        <EditableTitle
-                          title={
-                            names[0] ?? singleImage?.Title ?? preview.Title
-                          }
-                          onDraft={(name) => setNames({ 0: name })}
-                        />
-                      )}
-                      <small>
-                        {singleImage?.Format ?? preview.Source}
-                        {preview.Duration > 0 &&
-                          " · " + duration(preview.Duration)}
-                        {preview.Estimates[mode] > 0 &&
-                          " · About " + size(preview.Estimates[mode])}
-                      </small>
-                    </div>
-                  </div>
-                  {preview.Items && !singleImage && (
-                    <fieldset className="playlist" disabled={busy}>
-                      <legend className="sr-only">
-                        Choose items to download
-                      </legend>
-                      <div className="selection">
-                        <span role="status">
-                          {selectedVideos.size} of {available.length} selected
-                        </span>
-                        <button
-                          onClick={() =>
-                            selectVideos(new Set(allSelected ? [] : available))
-                          }
-                        >
-                          {allSelected ? "Deselect all" : "Select all"}
-                        </button>
-                      </div>
-                      {preview.Truncated && (
-                        <small>Showing the first 200 images.</small>
-                      )}
-                      <div className="entries">
-                        {preview.Items.map((item, i) => (
-                          <div className="entry" key={i}>
-                            <input
-                              type="checkbox"
-                              id={"entry-" + i}
-                              aria-label={names[i] ?? item.Title}
-                              disabled={item.Unavailable}
-                              checked={selectedVideos.has(i)}
-                              onChange={(e) => {
-                                const next = new Set(selectedVideos);
-                                if (e.target.checked) next.add(i);
-                                else next.delete(i);
-                                selectVideos(next);
-                              }}
-                            />
-                            <label htmlFor={"entry-" + i}>{i + 1}</label>
-                            {item.Unavailable ? (
-                              <strong>{item.Title}</strong>
-                            ) : (
-                              <EditableTitle
-                                title={names[i] ?? item.Title}
-                                onDraft={(name) =>
-                                  setNames((prev) => ({ ...prev, [i]: name }))
-                                }
-                              />
-                            )}
-                            <span>
-                              {item.Unavailable
-                                ? "Unavailable"
-                                : item.Format
-                                  ? item.Format
-                                  : item.Duration > 0
-                                    ? duration(item.Duration)
-                                    : ""}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </fieldset>
-                  )}
-                </div>
-              )}
+            {queue && (
               <div className="options">
                 <Select
                   showLabel
@@ -1169,7 +1336,10 @@ export default function App() {
                           ...(!preview || gallery || preview.HasThumbnail
                             ? ["Thumbnail"]
                             : []),
-                          ...(!preview || gallery || tracks.length
+                          ...(!preview ||
+                          gallery ||
+                          playlistTracks ||
+                          tracks.length
                             ? ["Captions"]
                             : []),
                           "Gallery",
@@ -1196,13 +1366,39 @@ export default function App() {
                     label="Quality"
                     value={mode}
                     onChange={choose}
-                    options={["best", ...heights.map(String)]}
+                    options={["best", ...heights.map(String), "worst"]}
                     display={(v) =>
-                      v === "best" ? "Best quality" : "Up to " + v + "p"
+                      v === "best"
+                        ? "Best quality"
+                        : v === "worst"
+                          ? "Lowest quality"
+                          : "Up to " + v + "p"
                     }
                   />
                 )}
-                {captions && preview && (
+                {bitrates.length > 0 && (
+                  <Select
+                    showLabel
+                    label="Audio bitrate"
+                    value={bitrates.includes(bitrate) ? bitrate : ""}
+                    options={bitrates}
+                    onChange={setBitrate}
+                    display={(v) => (v ? v + " kbps" : "Best quality")}
+                  />
+                )}
+                {captions && playlistTracks && (
+                  <label className="dropdown language-input">
+                    <span className="field-label">Caption language</span>
+                    <input
+                      aria-label="Caption language"
+                      value={language}
+                      placeholder="en"
+                      maxLength={40}
+                      onChange={(e) => setLanguage(e.target.value)}
+                    />
+                  </label>
+                )}
+                {captions && preview && !playlistTracks && (
                   <Select
                     showLabel
                     label="Caption language"
@@ -1271,13 +1467,15 @@ export default function App() {
                         : image
                           ? imageFormats
                           : captions
-                            ? ["srt", "vtt"]
-                            : ["original", "mp4", "mkv"]
+                            ? captionFormats
+                            : ["original", "mp4", "mkv", "ios"]
                     }
                     display={(v) =>
-                      v === "audio" || v === "original"
-                        ? "Original"
-                        : v.toUpperCase()
+                      v === "ios"
+                        ? "iOS compatible"
+                        : v === "audio" || v === "original"
+                          ? "Original"
+                          : v.toUpperCase()
                     }
                   />
                 )}
@@ -1292,6 +1490,7 @@ export default function App() {
                   className="primary"
                   disabled={
                     !preview ||
+                    (captions && !language.trim()) ||
                     busy ||
                     low ||
                     !online ||
@@ -1326,15 +1525,149 @@ export default function App() {
                   }
                 >
                   <Icon name="download" />
-                  {settings.Paused ? "Add paused" : "Download"}
-                  {preview?.Playlist && !singleImage && selectedVideos.size > 0
-                    ? " (" + selectedVideos.size + ")"
-                    : ""}
+                  Download
                 </button>
               </div>
+            )}
+          </div>
+          {queue && (
+            <div role="status" className={error ? "error" : "loading"}>
+              {error || (!preview && url.trim() ? "Inspecting link…" : "")}
+            </div>
+          )}
+          {queue && (
+            <>
+              {preview && (
+                <div className="card preview">
+                  <div className="row">
+                    {preview.Thumb && <img alt="" src={preview.Thumb} />}
+                    <div>
+                      {preview.Playlist && !singleImage ? (
+                        <strong title={preview.Title}>{preview.Title}</strong>
+                      ) : (
+                        <EditableTitle
+                          title={
+                            names[0] ?? singleImage?.Title ?? preview.Title
+                          }
+                          onDraft={(name) => setNames({ 0: name })}
+                        />
+                      )}
+                      <small>
+                        {singleImage?.Format ?? preview.Source}
+                        {preview.Duration > 0 &&
+                          " · " + duration(preview.Duration)}
+                        {preview.Estimates[mode] > 0 &&
+                          " · About " + size(preview.Estimates[mode])}
+                      </small>
+                    </div>
+                    {preview.Items && !singleImage && (
+                      <div className="selection">
+                        <span role="status">
+                          {selectedVideos.size}/{available.length}
+                          <span> selected</span>
+                        </span>
+                        <PreferenceSwitch
+                          label="Select all"
+                          checked={allSelected}
+                          disabled={busy || !available.length}
+                          onChange={(checked) =>
+                            selectVideos(new Set(checked ? available : []))
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {preview.Items && !singleImage && (
+                    <fieldset className="playlist" disabled={busy}>
+                      <legend className="sr-only">
+                        Choose items to download
+                      </legend>
+                      {preview.Truncated && (
+                        <small>Showing the first 200 images.</small>
+                      )}
+                      <div className="entries">
+                        {preview.Items.map((item, i) => (
+                          <div
+                            className="entry"
+                            key={preview.Playlist + "-" + i}
+                          >
+                            <button
+                              type="button"
+                              className="entry-cover"
+                              aria-label={names[i] ?? item.Title}
+                              aria-pressed={selectedVideos.has(i)}
+                              disabled={item.Unavailable}
+                              onClick={(event) => {
+                                const next = new Set(selectedVideos);
+                                const start = event.shiftKey
+                                  ? (lastEntry.current ?? i)
+                                  : i;
+                                const remove = next.has(i);
+                                for (const n of available) {
+                                  if (
+                                    n < Math.min(i, start) ||
+                                    n > Math.max(i, start)
+                                  )
+                                    continue;
+                                  if (remove) next.delete(n);
+                                  else next.add(n);
+                                }
+                                lastEntry.current = i;
+                                selectVideos(next);
+                              }}
+                            >
+                              {preview.Gallery ? <ImageIcon /> : <Film />}
+                              {!item.Unavailable && (
+                                <img
+                                  alt=""
+                                  loading="lazy"
+                                  decoding="async"
+                                  src={
+                                    "api/preview/" + preview.Playlist + "/" + i
+                                  }
+                                  onError={(e) => {
+                                    e.currentTarget.hidden = true;
+                                  }}
+                                />
+                              )}
+                              <span className="entry-index">{i + 1}</span>
+                              {(item.Unavailable ||
+                                item.Format ||
+                                item.Duration > 0) && (
+                                <span className="entry-info">
+                                  {item.Unavailable
+                                    ? "Unavailable"
+                                    : item.Format || duration(item.Duration)}
+                                </span>
+                              )}
+                            </button>
+                            {item.Unavailable ? (
+                              <strong>{item.Title}</strong>
+                            ) : (
+                              <EditableTitle
+                                title={names[i] ?? item.Title}
+                                onDraft={(name) =>
+                                  setNames((prev) => ({ ...prev, [i]: name }))
+                                }
+                              />
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </fieldset>
+                  )}
+                </div>
+              )}
               {advanced && (
                 <AdvancedOptions
                   value={settings}
+                  folders={Array.from(
+                    new Set(
+                      data.files
+                        .filter((f) => f.Name.includes("/"))
+                        .map((f) => f.Name.split("/")[0]),
+                    ),
+                  )}
                   change={(next) => {
                     if (settings.Cookies !== next.Cookies) resetInspection();
                     if (settings.Paused !== next.Paused)
@@ -1360,7 +1693,7 @@ export default function App() {
                     act("api/subscribe", {
                       ID: preview?.Playlist,
                       Mode: output,
-                      Options: options,
+                      Options: automaticOptions,
                       Subscription: {
                         Minutes: Number(settings.Minutes || 60),
                         Filter: settings.Filter,
@@ -1373,10 +1706,44 @@ export default function App() {
                       disabled={busy || !online}
                       empty={!active.length}
                       mode={output}
-                      options={options}
+                      options={automaticOptions}
                     />
                   }
                 >
+                  {type === "Video" && container !== "ios" && (
+                    <Select
+                      showLabel
+                      label="Preferred video codec"
+                      options={["", "h264", "h265", "av1", "vp9"]}
+                      value={codec}
+                      onChange={setCodec}
+                      display={(v) =>
+                        v === "h264"
+                          ? "H.264"
+                          : v === "h265"
+                            ? "H.265 (HEVC)"
+                            : v.toUpperCase() || "Auto"
+                      }
+                    />
+                  )}
+                  {(captions || (type === "Video" && tracks.length > 0)) && (
+                    <Select
+                      showLabel
+                      label="Caption source"
+                      options={["", "prefer-auto", "manual", "auto"]}
+                      value={captionSource}
+                      onChange={setCaptionSource}
+                      display={(v) =>
+                        v === "manual"
+                          ? "Manual only"
+                          : v === "auto"
+                            ? "Automatic only"
+                            : v === "prefer-auto"
+                              ? "Prefer automatic"
+                              : "Prefer manual"
+                      }
+                    />
+                  )}
                   <Select
                     showLabel
                     label="Speed limit"
@@ -1458,6 +1825,12 @@ export default function App() {
         <Toaster />
         {subscriptions ? (
           <section aria-label="Subscriptions" className="list">
+            <BatchActions
+              {...batchProps}
+              scope="Subscriptions"
+              rows={feeds}
+              batch={feedBatch}
+            />
             {!feeds.length && (
               <div className="card empty">
                 <Icon name="subscriptions" />
@@ -1476,20 +1849,24 @@ export default function App() {
             )}
             {feeds.map((f) => (
               <article key={f.ID} className="card subscription">
+                {feedBatch.toggle(f.ID, f.Title)}
                 <strong title={f.Title}>{f.Title}</strong>
                 <span>{f.Status}</span>
                 <small>
-                  {f.Next > 0
-                    ? "Next check " + new Date(f.Next * 1000).toLocaleString()
-                    : "Checking now…"}
+                  {f.Disabled
+                    ? "Checks paused"
+                    : f.Next > 0
+                      ? "Next check " + new Date(f.Next * 1000).toLocaleString()
+                      : "Checking now…"}
                 </small>
                 <div className="actions">
                   <button
-                    disabled={busy || !online || !f.Next}
+                    disabled={busy || !online || !f.Next || f.Disabled}
                     onClick={() => act("api/check-subscription", { ID: f.ID })}
                   >
                     Check now
                   </button>
+                  <SubscriptionEditor feed={f} disabled={busy || !online} />
                   <button
                     disabled={busy || !online}
                     onClick={async () => {
@@ -1514,6 +1891,12 @@ export default function App() {
         ) : queue ? (
           <section aria-label={view}>
             {bulk}
+            <BatchActions
+              {...batchProps}
+              scope="Queue"
+              rows={active}
+              batch={queueBatch}
+            />
             <div className="list">
               {active.length === 0 && (
                 <div className="card empty">
@@ -1535,6 +1918,7 @@ export default function App() {
                 const done = ["cancelled", "failed"].includes(j.Status);
                 return (
                   <article className="card tile job" key={j.ID}>
+                    {queueBatch.toggle(j.ID, j.Title)}
                     <div className="tile-head">
                       <Thumbnail
                         job={j}
@@ -1576,7 +1960,24 @@ export default function App() {
                           }
                         />
                       )}
-                      {j.Error && <small>{j.Error}</small>}
+                      {j.Error && (
+                        <small>
+                          {j.Error}{" "}
+                          <button
+                            className="copy-error"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(j.Error);
+                                toast.success("Error copied");
+                              } catch {
+                                toast.error("Clipboard unavailable.");
+                              }
+                            }}
+                          >
+                            Copy error
+                          </button>
+                        </small>
+                      )}
                     </div>
                     <div className="actions">
                       {(canPause || paused) && (
@@ -1616,6 +2017,12 @@ export default function App() {
           </section>
         ) : (
           <section aria-label="Library">
+            <BatchActions
+              {...batchProps}
+              scope="Library"
+              rows={files.map((f) => ({ ID: f.ID, Title: titleFor(f) }))}
+              batch={libraryBatch}
+            />
             <div className="list">
               {!files.length && (
                 <div className="card empty">
@@ -1646,35 +2053,32 @@ export default function App() {
               )}
               {files.map((f) => (
                 <article className="card tile file" key={f.ID}>
+                  {libraryBatch.toggle(f.ID, titleFor(f))}
                   <div className="tile-head">
-                    <Thumbnail
-                      file={f}
-                      job={byOutput.get(f.Name)}
-                      audio={mediaType(f.Name) === "Audio"}
-                    />
+                    <Thumbnail file={f} audio={mediaType(f.Name) === "Audio"} />
                     {mediaType(f.Name) !== "Captions" && (
                       <Lightbox
-                        className="play-overlay"
+                        className={
+                          mediaType(f.Name) === "Images"
+                            ? "image-preview"
+                            : "play-overlay"
+                        }
                         src={"files/" + f.ID}
                         alt={titleFor(f)}
                         triggerLabel={
                           mediaType(f.Name) === "Images" ? "View image" : "Play"
                         }
                         trigger={
-                          <span>
-                            <Icon
-                              name={
-                                mediaType(f.Name) === "Images"
-                                  ? "image"
-                                  : "play"
-                              }
-                            />
-                          </span>
+                          mediaType(f.Name) === "Images" ? (
+                            <></>
+                          ) : (
+                            <span>
+                              <Icon name="play" />
+                            </span>
+                          )
                         }
                       >
-                        {mediaType(f.Name) !== "Images" && (
-                          <Player file={f} title={titleFor(f)} />
-                        )}
+                        <Player file={f} files={files} titleFor={titleFor} />
                       </Lightbox>
                     )}
                   </div>
@@ -1717,6 +2121,7 @@ export default function App() {
         )}
         <dialog
           ref={preferencesDialog}
+          onClose={() => setSettingsOpen(false)}
           className="preferences"
           aria-labelledby="preferences-title"
         >
@@ -1735,9 +2140,18 @@ export default function App() {
               Appearance
             </h3>
             <PreferenceSwitch
+              label="Use system theme"
+              description="Follow your device’s appearance."
+              checked={preferences.systemTheme}
+              onChange={(systemTheme) =>
+                setPreferences({ ...preferences, systemTheme })
+              }
+            />
+            <PreferenceSwitch
               label="Light mode"
+              disabled={preferences.systemTheme}
               description="Use a light background across Stash."
-              checked={preferences.light}
+              checked={light}
               onChange={(light) => setPreferences({ ...preferences, light })}
             />
             <PreferenceSwitch
@@ -1755,8 +2169,8 @@ export default function App() {
               Downloads
             </h3>
             <PreferenceSwitch
-              label="Auto start"
-              description="Start new downloads as soon as a slot opens."
+              label="Auto start imports and subscriptions"
+              description="Applies to URL imports and new subscriptions. Download always starts as soon as a slot opens."
               checked={preferences.autoStart}
               onChange={(autoStart) => {
                 setPreferences({ ...preferences, autoStart });
@@ -1772,6 +2186,7 @@ export default function App() {
               }}
             />
           </section>
+          {settingsOpen && <TelegramSettings />}
           <section aria-labelledby="server-heading">
             <h3 id="server-heading">
               <Server size={17} />
@@ -1829,7 +2244,7 @@ export default function App() {
               <button>Keep downloads</button>
               <button
                 className="remove"
-                disabled={busy || !online || !canCancelAll}
+                disabled={busy || !online || !cancellable.length}
                 type="button"
                 onClick={() => {
                   cancelAllDialog.current?.close();

@@ -96,32 +96,40 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
             abort.signal,
           )
         ).json();
-        if (p.Gallery && p.Items?.length === 1) {
-          await post(
+        if (p.Playlist) {
+          const Indices = p.Items.flatMap(
+            (item: { Unavailable: boolean }, index: number) =>
+              item.Unavailable ? [] : [index],
+          );
+          const response = await post(
             "api/playlist",
             {
               ID: p.Playlist,
-              Mode: "gallery",
-              Indices: [0],
-              Options: {
-                Cookies: options.Cookies,
-                Folder: options.Folder,
-                Prefix: options.Prefix,
-                Paused: options.Paused,
-                Rate: options.Rate,
-              },
+              Indices,
+              Mode: p.Gallery
+                ? "gallery"
+                : mode.endsWith(":")
+                  ? mode + "en"
+                  : mode,
+              Options:
+                p.Gallery && mode !== "gallery"
+                  ? {
+                      Cookies: options.Cookies,
+                      Folder: options.Folder,
+                      Prefix: options.Prefix,
+                      Paused: options.Paused,
+                      Rate: options.Rate,
+                    }
+                  : options,
             },
             abort.signal,
           );
-          added++;
+          added += (await response.json()).Added;
           continue;
         }
-        if (p.Playlist)
-          throw Error("Open collections in the main input to select items.");
-        const Mode =
-          mode === "srt:" || mode === "vtt:"
-            ? mode + (p.Captions?.[0]?.Code ?? "")
-            : mode;
+        const Mode = mode.endsWith(":")
+          ? mode + (p.Captions?.[0]?.Code ?? "")
+          : mode;
         await post("api/add", { URL, Mode, Options: options }, abort.signal);
         added++;
       } catch (e) {
@@ -145,9 +153,7 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
       (abort.signal.aborted ? "Stopped. " : "") +
         "Queued " +
         added +
-        " of " +
-        count +
-        " links",
+        (added === 1 ? " download" : " downloads"),
     );
   }
   return (
@@ -180,8 +186,9 @@ export function URLTools({ disabled, empty, mode, options }: Props) {
         {!manual && (
           <>
             <p>
-              Paste one media link per line, or load a text file. Uses the
-              current download settings. Passwords are excluded.
+              Paste one link per line, or load a text file. Collections include
+              all available items. Uses the current download settings. Passwords
+              are excluded.
             </p>
             <input
               ref={picker}

@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ const stage = "media/.stash"
 const low = "Low disk space. Delete files to free space before downloading."
 
 type Job struct {
+	Telegram                             *telegramReply `json:",omitempty"`
 	password                             string
 	Protected                            bool
 	Options                              DownloadOptions
@@ -42,8 +45,8 @@ type Job struct {
 	Source                               string `json:",omitempty"`
 }
 type File struct {
-	ID, Name, Title string
-	Size, Date      int64
+	ID, Name, Title, Cover string
+	Size, Date             int64
 }
 
 var db *sql.DB
@@ -120,8 +123,14 @@ func restore() {
 			}
 			save(j)
 		}
+		if j.Status == "complete" {
+			if err := finishJob(j); err != nil {
+				panic("cannot finalize recovered file")
+			}
+		}
 		os.RemoveAll(filepath.Join(stage, j.ID))
 	}
+	jobs = slices.DeleteFunc(jobs, func(j *Job) bool { return j.Status == "complete" })
 }
 func staged(j *Job) os.FileInfo {
 	f, _ := os.Stat(filepath.Join(stage, j.ID, "item"+filepath.Ext(j.File)))
@@ -144,6 +153,7 @@ func startPending(start func(context.Context, *Job)) {
 		if free() < reserve {
 			j.Status = "failed"
 			j.Error = low
+			notifyTelegram(j)
 			os.RemoveAll(filepath.Join(stage, j.ID))
 			save(j)
 			continue
@@ -156,23 +166,33 @@ func startPending(start func(context.Context, *Job)) {
 	}
 	mu.Unlock()
 }
+
+var textCaption = regexp.MustCompile(`\.[A-Za-z0-9_-]{1,40} \[[A-Za-z0-9]{12}\]\.txt$`)
+
 func supported(name string) bool {
+	if strings.HasSuffix(name, ".txt") {
+		return textCaption.MatchString(name)
+	}
 	if strings.Contains(filepath.Ext(name), " ") {
 		return false
 	}
-	return strings.Contains(" mp4 mkv webm mov avi flv m4v mpg mpeg ts mp3 m4a opus ogg oga wav aac flac weba 3gp aiff wma wmv jpg jpeg gif avif png webp srt vtt ", " "+strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")+" ")
+	return strings.Contains(" mp4 mkv webm mov avi flv m4v mpg mpeg ts mp3 m4a opus ogg oga wav aac flac weba 3gp aiff wma wmv jpg jpeg gif avif png webp srt vtt sbv scc dfxp ttml ", " "+strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")+" ")
 }
 
 const schema = `CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,data BLOB);
+CREATE TABLE IF NOT EXISTS media_info(path TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,cover TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS media_fingerprint ON media_info(fingerprint);
 CREATE TABLE IF NOT EXISTS titles(path TEXT PRIMARY KEY,title TEXT NOT NULL);CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY,data BLOB)`
 
 func library() []File {
 	titles := map[string]string{}
-	if rows, err := db.Query("SELECT path,title FROM titles"); err == nil {
+	covers := map[string]string{}
+	if rows, err := db.Query("SELECT path,title,coalesce(cover,'') FROM titles LEFT JOIN media_info USING(path)"); err == nil {
 		for rows.Next() {
-			var path, title string
-			if rows.Scan(&path, &title) == nil {
+			var path, title, cover string
+			if rows.Scan(&path, &title, &cover) == nil {
 				titles[path] = title
+				covers[path] = cover
 			}
 		}
 		rows.Close()
@@ -194,7 +214,7 @@ func library() []File {
 		}
 		if f, e := d.Info(); e == nil && f.Mode().IsRegular() {
 			rel, _ := filepath.Rel(media, path)
-			out = append(out, File{fmt.Sprintf("%x", sha256.Sum256([]byte(rel))), rel, titles[rel], f.Size(), f.ModTime().Unix()})
+			out = append(out, File{fmt.Sprintf("%x", sha256.Sum256([]byte(rel))), rel, titles[rel], covers[rel], f.Size(), f.ModTime().Unix()})
 		}
 		return nil
 	})
@@ -217,6 +237,10 @@ func files(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Could not delete file.", 409)
 			} else {
 				db.Exec("DELETE FROM titles WHERE path=?", f.Name)
+				db.Exec("DELETE FROM media_info WHERE path=?", f.Name)
+				if f.Cover != "" {
+					os.Remove(filepath.Join("state", "cover-"+f.Cover))
+				}
 			}
 			return
 		}
@@ -282,6 +306,7 @@ func events(w http.ResponseWriter, r *http.Request) {
 		for _, j := range jobs {
 			v := *j
 			v.Source = ""
+			v.Telegram = nil
 			v.password = ""
 			list = append(list, v)
 		}
@@ -377,6 +402,7 @@ func controlJobs(op, id string, all bool) error {
 				stop()
 			}
 		case "cancelled":
+			notifyTelegram(j)
 			os.RemoveAll(filepath.Join(stage, j.ID))
 		}
 	}
@@ -405,8 +431,8 @@ func action(w http.ResponseWriter, r *http.Request) {
 		fail("Invalid request.")
 		return
 	}
-	if op == "subscribe" || op == "unsubscribe" || op == "check-subscription" {
-		manageSubscription(w, op, a.ID, a.Mode, a.Options, a.Subscription)
+	if op == "update-subscription" || op == "subscribe" || op == "unsubscribe" || op == "check-subscription" {
+		manageSubscription(w, op, a.ID, a.Mode, a.Title, a.Options, a.Subscription)
 		return
 	}
 	if op == "playlist" {
@@ -477,7 +503,7 @@ func action(w http.ResponseWriter, r *http.Request) {
 			case "clear":
 				if running[j.ID] == nil && (j.Status == "failed" || j.Status == "complete" || j.Status == "cancelled") {
 					if _, e := db.Exec("DELETE FROM jobs WHERE id=?", j.ID); e != nil {
-						fail("Cannot clear history.")
+						fail("Cannot clear this queue entry.")
 						return
 					}
 					if j.Cover {
@@ -510,10 +536,10 @@ func action(w http.ResponseWriter, r *http.Request) {
 			fail("This link is already in the queue.")
 			return
 		}
-		if _, err := os.Lstat(filepath.Join(media, j.File)); j.Status == "complete" && !a.Confirm && err == nil {
-			fail("Already downloaded. Download another copy?")
-			return
-		}
+	}
+	if !a.Confirm && existingMedia(next.Source, next.Mode) {
+		fail("Already downloaded. Download another copy?")
+		return
 	}
 	if op == "add" {
 		next.Cover = saveCover(next.ID, thumbnail)
@@ -578,6 +604,7 @@ func main() {
 	}
 	restore()
 	startProxy()
+	startTelegram()
 	go schedule()
 	go pollSubscriptions()
 	signal()
@@ -592,11 +619,13 @@ func routes() http.Handler {
 	static, _ := fs.Sub(assets, "dist")
 	m.Handle("GET /", http.FileServerFS(static))
 	m.HandleFunc("GET /events", events)
+	m.HandleFunc("GET /api/preview/{id}/{index}", itemPreview)
 	m.HandleFunc("GET /api/cover/{id}", cover)
 	m.HandleFunc("GET /files/{id}", files)
 	m.HandleFunc("POST /files/{id}", files)
 	m.HandleFunc("POST /api/cookies", uploadCookies)
 	m.HandleFunc("POST /api/remove-cookies", removeCookies)
+	m.HandleFunc("POST /api/telegram", telegramSettings)
 	m.HandleFunc("POST /api/{op}", action)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
