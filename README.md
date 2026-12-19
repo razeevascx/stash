@@ -91,7 +91,7 @@ Build the Linux image from the repository root with Docker BuildKit.
 docker build --target runtime -t stash:local .
 ```
 
-The [Dockerfile](Dockerfile) targets Linux AMD64. The Debian runtime uses checksum-verified standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) and [gallery-dl](https://codeberg.org/mikf/gallery-dl/releases/tag/v1.32.22) executables. Stash runs as UID and GID 1000 without system Python or pip. The native guard installs the Unix-only filter before starting either downloader. Keep /tmp writable and executable for gallery-dl's bundled libraries.
+The [Dockerfile](Dockerfile) targets Linux AMD64. The Debian runtime uses checksum-verified standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) and [gallery-dl](https://codeberg.org/mikf/gallery-dl/releases/tag/v1.32.22) executables. Stash runs as UID and GID 1000 without system Python or pip. The native guard installs the Unix-only filter before starting either downloader. Compose keeps `/tmp` non-executable. For a read-only deployment, also mount the private tmpfs from [compose.yaml](compose.yaml) at `/run/stash-gallery` so gallery-dl can load its bundled libraries.
 
 The [image workflow](.github/workflows/image.yml) runs only when triggered manually. In GitHub, open **Actions → Build Stash image → Run workflow** and select a branch. After the tests and runtime checks pass, the workflow publishes a Linux AMD64 image to GitHub Container Registry using the built-in `GITHUB_TOKEN`.
 

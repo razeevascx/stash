@@ -42,7 +42,7 @@ jobs:
       - name: Verify standalone downloaders and aria2c offline
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/smoke" deploy/smoke.go
-          docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 \
+          docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,noexec --tmpfs /run/stash-gallery:exec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=512m \
             --cap-drop ALL --security-opt no-new-privileges:true \
             -v "$RUNNER_TEMP/smoke:/smoke:ro" --entrypoint /smoke stash:local
 

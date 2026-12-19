@@ -12,9 +12,13 @@ int main(int argc, char **argv) {
     const char *path;
     if (strcmp(argv[1], "yt-dlp") == 0)
         path = "/usr/local/bin/yt-dlp";
-    else if (strcmp(argv[1], "gallery-dl") == 0)
+    else if (strcmp(argv[1], "gallery-dl") == 0) {
         path = "/usr/local/bin/gallery-dl";
-    else
+        // The standalone archive loads shared libraries from its private temp directory.
+        if (access("/run/stash-gallery", W_OK) == 0 &&
+            setenv("TMPDIR", "/run/stash-gallery", 1) != 0)
+            return 1;
+    } else
         return 2;
 
     scmp_filter_ctx filter = seccomp_init(SCMP_ACT_ALLOW);
