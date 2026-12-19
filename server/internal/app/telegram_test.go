@@ -67,11 +67,16 @@ esac
 	if status.Code != 200 || strings.Contains(status.Body.String(), bot.config.Token) || bot.config.Code == "" {
 		t.Fatal("invalid status")
 	}
+	var pairing struct{ Code string }
+	must(t, json.Unmarshal(status.Body.Bytes(), &pairing))
+	if pairing.Code != bot.config.Code {
+		t.Fatal("missing pairing code")
+	}
 	u := telegramUpdate{ID: 1}
 	u.Message.From.ID = 42
 	u.Message.Chat.ID = 42
 	u.Message.Chat.Type = "group"
-	u.Message.Text = "/start " + bot.config.Code
+	u.Message.Text = "/start " + pairing.Code
 	bot.receive(u)
 	if bot.config.Chat != 0 {
 		t.Fatal("group paired")
@@ -80,6 +85,9 @@ esac
 	bot.receive(u)
 	if bot.config.Chat != 42 || bot.config.Code != "" {
 		t.Fatal("pairing failed")
+	}
+	if strings.Contains(request("POST", "/api/telegram", `{"action":"status"}`).Body.String(), pairing.Code) {
+		t.Fatal("paired status exposed code")
 	}
 	info, err := os.Stat(telegramPath)
 	must(t, err)
@@ -96,6 +104,18 @@ esac
 		must(t, json.Unmarshal(data, &saved))
 		if !status.Temporary || !saved.Temporary {
 			t.Fatal("storage choice not persisted")
+		}
+	}
+	for _, action := range []string{"pause", "resume"} {
+		w := request("POST", "/api/telegram", `{"action":"`+action+`"}`)
+		var result struct{ Paused, Paired bool }
+		must(t, json.Unmarshal(w.Body.Bytes(), &result))
+		data, err := os.ReadFile(telegramPath)
+		must(t, err)
+		var saved botConfig
+		must(t, json.Unmarshal(data, &saved))
+		if !result.Paired || result.Paused != (action == "pause") || saved.Paused != result.Paused || saved.Chat != 42 || saved.Token != bot.config.Token || saved.Temporary != temporary || strings.Contains(w.Body.String(), saved.Token) {
+			t.Fatal("pause lost bot settings")
 		}
 	}
 	u.ID = 2
@@ -201,10 +221,10 @@ func TestTelegramMixedBatch(t *testing.T) {
 	}
 }
 
-func TestTelegramPhotoBatchLimit(t *testing.T) {
+func TestTelegramPlaylistBeyondFifty(t *testing.T) {
 	setup(t)
 	const photo = "https://www.tiktok.com/@artist/photo/123"
-	for _, n := range []int{48, 49, 50, 51} {
+	for _, n := range []int{48, 49, 50, 51, 500} {
 		items := make([]playlistItem, n)
 		for i := range items {
 			items[i].source = "https://8.8.8.8/video/" + strconv.Itoa(i)
@@ -216,11 +236,7 @@ func TestTelegramPhotoBatchLimit(t *testing.T) {
 			}
 			return Preview{Playlist: "list", Video: true, Items: items}, ""
 		})
-		want := 50
-		if n == 49 {
-			want = 49
-		}
-		if len(entries) != want || (notice != "") != (n > 48) {
+		if len(entries) != n+2 || notice != "" {
 			t.Fatalf("%d videos: got %d entries, %q", n, len(entries), notice)
 		}
 	}
@@ -230,9 +246,9 @@ func TestTelegramBatchRollback(t *testing.T) {
 	setup(t)
 	_, err := db.Exec(`CREATE TRIGGER fail_second BEFORE INSERT ON jobs WHEN (SELECT COUNT(*) FROM jobs)=1 BEGIN SELECT RAISE(ABORT,'test failure'); END`)
 	must(t, err)
-	first := telegramEntry{"https://example.com/first", "First", "best"}
-	second := telegramEntry{"https://example.com/second", "Second", "audio"}
-	entries := []telegramEntry{first, first, second}
+	first := mediaEntry{"https://example.com/first", "First", "best"}
+	second := mediaEntry{"https://example.com/second", "Second", "audio"}
+	entries := []mediaEntry{first, first, second}
 	reply := telegramReply{Loading: 987}
 	if queueTelegram(t.Context(), entries, reply) == queued {
 		t.Fatal("accepted failed batch")
@@ -252,7 +268,7 @@ func TestTelegramBatchRollback(t *testing.T) {
 	}
 }
 
-func queueTelegram(ctx context.Context, entries []telegramEntry, reply telegramReply) string {
+func queueTelegram(ctx context.Context, entries []mediaEntry, reply telegramReply) string {
 	return commitTelegram(ctx, entries, reply, 0)
 }
 
@@ -260,7 +276,7 @@ func TestTelegramRecovery(t *testing.T) {
 	setup(t)
 	r := telegramReply{Session: "restore", Message: 2, Loading: 42}
 	defer delete(pending, r.key())
-	entries := []telegramEntry{{"one", "One", "best"}, {"two", "Two", "audio"}}
+	entries := []mediaEntry{{"one", "One", "best"}, {"two", "Two", "audio"}}
 	_, err := db.Exec("CREATE TRIGGER reject BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT,'full'); END")
 	must(t, err)
 	if commitTelegram(t.Context(), entries, r, 10) != queueWriteError {
@@ -299,7 +315,7 @@ func TestTelegramRecovery(t *testing.T) {
 func TestTelegramLimitAfterDeduplication(t *testing.T) {
 	setup(t)
 	var items []playlistItem
-	for range maxBatch {
+	for range 100 {
 		items = append(items, playlistItem{source: "https://8.8.8.8/first"})
 	}
 	items = append(items, playlistItem{source: "https://8.8.8.8/last"})
@@ -308,5 +324,57 @@ func TestTelegramLimitAfterDeduplication(t *testing.T) {
 	})
 	if len(entries) != 2 || msg != "" {
 		t.Fatal("duplicates consumed limit")
+	}
+}
+
+func telegramEntries(ctx context.Context, links []string, inspect sourceInspector) ([]mediaEntry, string) {
+	return resolveEntries(ctx, links, inspect, "", 0)
+}
+
+func TestTelegramUploadRateAndRetry(t *testing.T) {
+	setup(t)
+	old := telegramClient
+	defer func() { telegramClient = old }()
+	must(t, os.WriteFile("media/sample.mp4", []byte("sample"), 0600))
+	var starts []time.Time
+	telegramClient = &http.Client{Transport: telegramRoundTrip(func(r *http.Request) (*http.Response, error) {
+		starts = append(starts, time.Now())
+		f, _, err := r.FormFile("video")
+		must(t, err)
+		defer f.Close()
+		data, err := io.ReadAll(f)
+		must(t, err)
+		if string(data) != "sample" {
+			t.Fatal("incomplete upload")
+		}
+		code, body := 200, `{"ok":true}`
+		if len(starts) == 1 {
+			code, body = 429, `{"parameters":{"retry_after":1}}`
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	for range 5 {
+		if sendDocument(ctx, botConfig{}, 1, "sample.mp4", "") != "" {
+			t.Fatal("delivery failed")
+		}
+	}
+	if len(starts) != 6 || starts[1].Sub(starts[0]) < time.Second || starts[5].Sub(starts[1]) < 990*time.Millisecond {
+		t.Fatal("retry or rate limit ignored")
+	}
+}
+
+func TestShortcutLimitIndependentOfTelegram(t *testing.T) {
+	setup(t)
+	var items []playlistItem
+	for i := range 100 {
+		items = append(items, playlistItem{source: "https://8.8.8.8/" + strconv.Itoa(i)})
+	}
+	entries, notice := resolveEntries(t.Context(), []string{"list"}, func(context.Context, string) (Preview, string) {
+		return Preview{Playlist: "list", Video: true, Items: items}, ""
+	}, "best", shortcutLimit)
+	if len(entries) != 50 || notice == "" {
+		t.Fatal("shortcut limit changed")
 	}
 }

@@ -129,6 +129,8 @@ func routes(static fs.FS) http.Handler {
 	m.HandleFunc("POST /api/cookies", uploadCookies)
 	m.HandleFunc("POST /api/remove-cookies", removeCookies)
 	m.HandleFunc("POST /api/telegram", telegramSettings)
+	m.HandleFunc("POST /api/shortcuts/settings", shortcutSettings)
+	m.HandleFunc("POST /api/shortcuts", shortcutDownload)
 	m.HandleFunc("POST /api/{op}", action)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {

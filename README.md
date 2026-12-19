@@ -169,8 +169,19 @@ Stash is licensed under the [Apache License 2.0](LICENSE).
 
 ## Telegram bot
 
-Create a dedicated bot with [BotFather](https://t.me/BotFather) using `/newbot`. In **Settings → Integrations**, turn on **Telegram bot**, enter its token and click **Connect**. Choose **Open Telegram** and press **Start** in the private chat. The pairing link expires after ten minutes. Keep it private.
+Create a dedicated bot with [BotFather](https://t.me/BotFather) using `/newbot`. In **Settings → Integrations**, turn on **Telegram bot**, enter its token and click **Connect**. Choose **Open Telegram** and press **Start**, or choose **Copy code** and send the entire copied `/start` command to your bot in a private Telegram chat. The pairing code expires after ten minutes. Keep it private.
 
-Send public links or playlists, one URL per line. Each message queues up to 50 files. TikTok photo links inside playlists expand into individual photos and a soundtrack when available. If a post exceeds the remaining slots, the bot stops before that post and asks you to send the remaining links separately. Stash replies with the file up to [Telegram’s 50 MB upload limit](https://core.telegram.org/bots/api#senddocument). By default, it saves bot downloads in the Library’s **Telegram** folder, including larger files. Turn off **Save Telegram downloads to Library** to use temporary storage for new requests. Temporary files are deleted after the delivery attempt, including failed and oversized uploads. Use the web interface to choose individual items. The bot ignores groups and other chats. It uses outbound polling and requires no public webhook.
+Send public links or playlists, one URL per line. Telegram playlists have no fixed file-count cap. Stash starts up to four uploads per second and waits when Telegram requests a retry delay. TikTok photo links inside playlists expand into individual photos and a soundtrack when available. Stash replies with the file up to [Telegram’s 50 MB upload limit](https://core.telegram.org/bots/api#senddocument). By default, it saves bot downloads in the Library’s **Telegram** folder, including larger files. Turn off **Save Telegram downloads to Library** to use temporary storage for new requests. Temporary files are deleted after the delivery attempt, including failed and oversized uploads. Use the web interface to choose individual items. The bot ignores groups and other chats. It uses outbound polling and requires no public webhook.
 
-Protect access to Stash. Anyone with access can manage the integration. The token and pairing are stored in `state/telegram.json` with owner-only permissions. Switch the bot off to remove them and stop pending replies. Downloads already queued remain in Stash.
+Protect access to Stash. Anyone with access can manage the integration. The token and pairing are stored in `state/telegram.json` with owner-only permissions. Switch the bot off to pause new requests while retaining its token, pairing and storage preference across restarts. Queued work and replies continue. Telegram may deliver messages sent during the pause when you resume. Choose **Remove bot** while paused to delete its credentials and stop pending replies. Downloads already queued remain in Stash.
+
+## Apple Shortcuts
+
+Enable **Settings → Integrations → Apple Shortcuts** and copy the endpoint from a Stash address reachable by your Apple device. Use your trusted network or authenticated HTTPS proxy. A phone cannot reach your computer through localhost. If your proxy requires authentication, the shortcut must authenticate there too. The X-Stash header is a request safeguard, not a password.
+
+1. In Shortcuts, create **Save to Stash**. Enable **Show in Share Sheet** and accept URLs.
+2. Add **Get Contents of URL**, paste the copied endpoint and choose **POST**. Add the header `X-Stash` with value `1`.
+3. Choose **JSON** for the request body. Add a Text field called `URL` and insert the **Shortcut Input** variable as its value.
+4. Add **Show Result**. Share one public link from Safari and choose **Save to Stash**.
+
+The response includes the number of files queued in `Added` and any warnings in `Notice`. Stash selects the best available video or audio, expands playlists and galleries, and skips existing downloads. Each request accepts up to 50 files. Completed downloads appear in **Library → Shortcuts**. Disabling the integration blocks new requests and leaves existing jobs intact.

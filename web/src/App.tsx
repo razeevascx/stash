@@ -512,12 +512,111 @@ function readPreferences() {
 }
 
 type BotStatus = {
+  paused?: boolean;
   temporary?: boolean;
   username?: string;
-  link?: string;
+  code?: string;
   paired?: boolean;
   offline?: boolean;
 };
+
+function CopyField({ label, action, value }: {
+  label: string;
+  action: string;
+  value: string;
+}) {
+  const [feedback, setFeedback] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(""), 4000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback("Copied.");
+    } catch {
+      field.current?.select();
+      setFeedback("Use Copy on your device to copy the selected text.");
+    }
+  }
+
+  return (
+    <>
+      <input
+        ref={field}
+        readOnly
+        aria-label={label}
+        value={value}
+        onFocus={(event) => event.target.select()}
+      />
+      <button type="button" onClick={copy}>{action}</button>
+      <small role="status">{feedback}</small>
+    </>
+  );
+}
+
+function ShortcutSettings() {
+  const [enabled, setEnabled] = useState<boolean>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const endpoint = new URL("api/shortcuts", document.baseURI).href;
+
+  function change(value?: boolean) {
+    setBusy(true);
+    setError("");
+    void update(value);
+  }
+  async function update(value?: boolean, signal?: AbortSignal) {
+    try {
+      const result = await (await post("api/shortcuts/settings", { enabled: value }, signal)).json();
+      if (!signal?.aborted) setEnabled(result.enabled);
+    } catch {
+      if (!signal?.aborted) setError("Could not load or save Apple Shortcuts settings.");
+    } finally {
+      if (!signal?.aborted) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    void update(undefined, controller.signal);
+    return () => controller.abort();
+  }, []);
+  return (
+    <>
+      <PreferenceSwitch
+        label="Apple Shortcuts"
+        description="Save shared links to the Shortcuts folder."
+        checked={!!enabled}
+        disabled={busy || enabled === undefined}
+        onChange={change}
+      />
+      {error && (
+        <div className="bot-connect">
+          <small role="alert">{error}</small>
+          <button type="button" onClick={() => change()}>Retry</button>
+        </div>
+      )}
+      {enabled && (
+        <div className="bot-connect">
+          <CopyField label="Shortcuts endpoint" action="Copy URL" value={endpoint} />
+          <details className="integration-help">
+            <summary>Set up the Share Sheet</summary>
+            <ol>
+              <li>Create <strong>Save to Stash</strong> in Shortcuts. Enable <strong>Show in Share Sheet</strong> and accept URLs.</li>
+              <li>Add <strong>Get Contents of URL</strong>. Paste the address above and choose <strong>POST</strong>.</li>
+              <li>Set the <strong>X-Stash</strong> header to <strong>1</strong>. In the JSON body, add a Text field named <strong>URL</strong> and select <strong>Shortcut Input</strong>.</li>
+              <li>Add <strong>Show Result</strong> to see the number queued.</li>
+            </ol>
+            <small>Use an address your device can reach. Anyone with Stash access can queue up to 50 files per request.</small>
+          </details>
+        </div>
+      )}
+    </>
+  );
+}
 
 function TelegramSettings() {
   const [status, setStatus] = useState<BotStatus>();
@@ -537,7 +636,7 @@ function TelegramSettings() {
         if (controller.signal.aborted) return;
         setStatus(result);
         setError("");
-        if (result.link) timer = window.setTimeout(refresh, 3000);
+        if (result.code) timer = window.setTimeout(refresh, 3000);
       } catch {
         if (!controller.signal.aborted) {
           setError("Could not load Telegram settings. Retrying…");
@@ -552,7 +651,7 @@ function TelegramSettings() {
     };
   }, [busy, editing, status?.paired]);
   async function change(
-    action: "connect" | "disconnect" | "storage",
+    action: "connect" | "disconnect" | "storage" | "pause" | "resume",
     params?: { token?: string; temporary?: boolean },
   ) {
     setBusy(true);
@@ -572,18 +671,19 @@ function TelegramSettings() {
         <Send size={17} />
         Integrations
       </h3>
+      <ShortcutSettings />
       <PreferenceSwitch
         label="Telegram bot"
         description={
           connected
-            ? `@${status?.username} · ${status?.paired ? "Paired" : "Waiting for pairing"}`
-            : "Send a public link in a private chat and get the file back."
+            ? `@${status?.username} · ${status?.paused ? "Paused" : status?.paired ? "Paired" : "Awaiting pairing"}`
+            : "Download links from a private chat."
         }
-        checked={connected || editing}
+        checked={(connected && !status?.paused) || editing}
         disabled={!status || busy}
         onChange={(value) => {
           if (connected) {
-            void change("disconnect");
+            void change(value ? "resume" : "pause");
             return;
           }
           setEditing(value);
@@ -622,32 +722,51 @@ function TelegramSettings() {
           </button>
         </form>
       )}
-      {connected && (
+      {status?.code && (
+        <div className="bot-connect">
+          <small>
+            <a
+              href={`https://t.me/${encodeURIComponent(status.username ?? "")}?start=${encodeURIComponent(status.code)}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open Telegram
+            </a>{" "}
+            and press <strong>Start</strong>, or send this command.
+          </small>
+          <CopyField
+            key={status.code}
+            label="Telegram pairing command"
+            action="Copy code"
+            value={`/start ${status.code}`}
+          />
+          <small>The code expires after 10 minutes. Keep it private.</small>
+        </div>
+      )}
+      {status?.paired && !status.paused && (
         <PreferenceSwitch
           label="Save Telegram downloads to Library"
           description={
             status?.temporary
-              ? "Temporary files are deleted after the send attempt, even if delivery fails."
-              : "Keep new downloads in the Telegram folder, including files over 50 MB."
+              ? "Files are deleted after sending, even if delivery fails."
+              : "Saved in the Telegram folder. Files over 50 MB stay in the Library."
           }
           checked={!status?.temporary}
           disabled={busy}
           onChange={(save) => void change("storage", { temporary: !save })}
         />
       )}
-      {status?.link && (
-        <small className="bot-note">
-          <a href={status.link} target="_blank" rel="noreferrer">
-            Open Telegram
-          </a>{" "}
-          and press Start to pair your private chat. Keep this link private.
-        </small>
-      )}
-      {status?.paired && (
-        <small className="bot-note">
-          Send links or playlists, one per line. Up to 50 files per message and
-          50 MB per file. Turning off the bot removes its token and pairing.
-        </small>
+      {status?.paused && (
+        <div className="bot-connect">
+          <small>Token saved. Queued downloads and replies continue.</small>
+          <details className="integration-help">
+            <summary>Remove bot</summary>
+            <small>This deletes the saved token and pairing.</small>
+            <button type="button" disabled={busy} onClick={() => void change("disconnect")}>
+              Remove bot
+            </button>
+          </details>
+        </div>
       )}
       {status?.offline && (
         <small className="bot-note">

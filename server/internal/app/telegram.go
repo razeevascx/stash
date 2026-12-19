@@ -34,7 +34,6 @@ type telegramReply struct {
 }
 
 const queued = "Queued in Stash."
-const maxBatch = 50 // maximum files per message
 
 // pending counts unfinished jobs per loading message (guarded by botMu), so the
 // loading message is removed only when the last item of a batch is done.
@@ -75,15 +74,18 @@ func pendingDone(key loadingKey) bool {
 const loadingText = "⏳ Downloading…"
 
 type botConfig struct {
+	Paused                         bool
 	Temporary                      bool
 	Token, Username, Session, Code string
 	Chat, Offset, Expires          int64
 }
 type telegramBot struct {
-	config  botConfig
-	ctx     context.Context
-	cancel  context.CancelFunc
-	offline bool
+	resume   chan struct{}
+	stopPoll context.CancelFunc
+	config   botConfig
+	ctx      context.Context
+	cancel   context.CancelFunc
+	offline  bool
 }
 
 var botMu sync.Mutex
@@ -120,13 +122,13 @@ func startTelegram() {
 }
 func runBot(c botConfig) {
 	ctx, cancel := context.WithCancel(context.Background())
-	bot = &telegramBot{config: c, ctx: ctx, cancel: cancel}
+	bot = &telegramBot{config: c, ctx: ctx, cancel: cancel, resume: make(chan struct{}, 1)}
 	go bot.poll(c)
 }
 
 // Never propagate HTTP errors. Telegram embeds the token in the request URL.
 // Log only the underlying cause (without the URL) so failures are diagnosable.
-func telegramRequest(ctx context.Context, token, method, kind string, body io.Reader, size int64, out any) bool {
+func telegramRequest(ctx context.Context, token, method, kind string, body io.Reader, size int64, out any, retry *time.Duration) bool {
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.telegram.org/bot"+token+"/"+method, body)
 	if err != nil {
 		return false
@@ -145,6 +147,18 @@ func telegramRequest(ctx context.Context, token, method, kind string, body io.Re
 		return false
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests && retry != nil {
+		var limit struct {
+			Parameters struct {
+				Seconds int32 `json:"retry_after"`
+			}
+		}
+		if json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&limit) != nil || limit.Parameters.Seconds < 1 {
+			limit.Parameters.Seconds = 1
+		}
+		*retry = time.Duration(limit.Parameters.Seconds) * time.Second
+		return false
+	}
 	if res.StatusCode != 200 {
 		log.Printf("telegram %s: HTTP %d", method, res.StatusCode)
 		return false
@@ -163,7 +177,7 @@ func telegramJSON(ctx context.Context, token, method string, args, out any) bool
 	ctx, cancel := context.WithTimeout(ctx, 28*time.Second)
 	defer cancel()
 	data, err := json.Marshal(args)
-	return err == nil && telegramRequest(ctx, token, method, "application/json", bytes.NewReader(data), int64(len(data)), out)
+	return err == nil && telegramRequest(ctx, token, method, "application/json", bytes.NewReader(data), int64(len(data)), out, nil)
 }
 
 func telegramSettings(w http.ResponseWriter, r *http.Request) {
@@ -213,18 +227,35 @@ func telegramSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		runBot(c)
-	case "storage":
+	case "storage", "pause", "resume":
 		if bot == nil {
 			http.Error(w, "Connect a bot first.", 409)
 			return
 		}
 		c := bot.config
-		c.Temporary = input.Temporary
+		if input.Action == "storage" {
+			c.Temporary = input.Temporary
+		} else {
+			c.Paused = input.Action == "pause"
+			if c.Paused {
+				c.Code = ""
+				c.Expires = 0
+			}
+		}
 		if !storeBot(c) {
 			http.Error(w, "Could not save bot settings.", 500)
 			return
 		}
 		bot.config = c
+		if c.Paused && bot.stopPoll != nil {
+			bot.stopPoll()
+		}
+		if input.Action == "resume" {
+			select {
+			case bot.resume <- struct{}{}:
+			default:
+			}
+		}
 	case "status":
 	default:
 		http.Error(w, "Unknown Telegram action.", 400)
@@ -235,14 +266,15 @@ func telegramSettings(w http.ResponseWriter, r *http.Request) {
 		c := &bot.config
 		status["temporary"] = c.Temporary
 		status["username"] = c.Username
-		status["offline"] = bot.offline
+		status["paused"] = c.Paused
+		status["offline"] = !c.Paused && bot.offline
 		status["paired"] = c.Chat != 0
-		if c.Chat == 0 {
+		if c.Chat == 0 && !c.Paused {
 			if time.Now().Unix() >= c.Expires {
 				c.Code = rand.Text()
 				c.Expires = time.Now().Add(10 * time.Minute).Unix()
 			}
-			status["link"] = "https://t.me/" + c.Username + "?start=" + c.Code
+			status["code"] = c.Code
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -267,11 +299,30 @@ type telegramUpdate struct {
 
 func (b *telegramBot) poll(c botConfig) {
 	for b.ctx.Err() == nil {
-		var updates []telegramUpdate
-		ok := telegramJSON(b.ctx, c.Token, "getUpdates", map[string]any{"offset": c.Offset, "timeout": 18, "limit": 10, "allowed_updates": []string{"message"}}, &updates)
 		botMu.Lock()
-		b.offline = !ok
+		if b.config.Paused {
+			botMu.Unlock()
+			select {
+			case <-b.ctx.Done():
+				return
+			case <-b.resume:
+				continue
+			}
+		}
+		pollCtx, stop := context.WithCancel(b.ctx)
+		b.stopPoll = stop
 		botMu.Unlock()
+		var updates []telegramUpdate
+		ok := telegramJSON(pollCtx, c.Token, "getUpdates", map[string]any{"offset": c.Offset, "timeout": 18, "limit": 10, "allowed_updates": []string{"message"}}, &updates)
+		botMu.Lock()
+		b.stopPoll = nil
+		interrupted := pollCtx.Err() != nil
+		stop()
+		b.offline = !ok && !interrupted
+		botMu.Unlock()
+		if interrupted {
+			continue
+		}
 		if !ok {
 			select {
 			case <-b.ctx.Done():
@@ -285,6 +336,12 @@ func (b *telegramBot) poll(c botConfig) {
 				return
 			}
 			if !b.receive(u) {
+				botMu.Lock()
+				paused := b.config.Paused
+				botMu.Unlock()
+				if paused {
+					break
+				}
 				select {
 				case <-b.ctx.Done():
 					return
@@ -305,6 +362,10 @@ func (b *telegramBot) receive(u telegramUpdate) bool {
 	text := strings.TrimSpace(m.Text)
 	botMu.Lock()
 	c := b.config
+	if c.Paused {
+		botMu.Unlock()
+		return false
+	}
 	pairing := c.Chat == 0
 	if pairing && c.Code != "" && time.Now().Unix() < c.Expires && text == "/start "+c.Code {
 		c.Chat = m.Chat.ID
@@ -316,7 +377,7 @@ func (b *telegramBot) receive(u telegramUpdate) bool {
 		if pairing && c.Chat != m.Chat.ID && b.ctx.Err() == nil && strings.HasPrefix(text, "/start") {
 			r := c
 			r.Chat = m.Chat.ID // c.Chat is still 0 here
-			telegramMessage(b.ctx, r, m.ID, "Pairing link expired or invalid. Get a fresh link in Stash settings.")
+			telegramMessage(b.ctx, r, m.ID, "Pairing code expired or invalid. Copy a new command from Stash settings.")
 		}
 		return true
 	}
@@ -324,7 +385,7 @@ func (b *telegramBot) receive(u telegramUpdate) bool {
 	if !pairing && len(links) > 0 {
 		botMu.Unlock()
 		reply := telegramReply{Temporary: c.Temporary, Session: c.Session, Message: m.ID, Loading: telegramSend(b.ctx, c, m.ID, loadingText)}
-		entries, notice := telegramEntries(b.ctx, links, inspectPost(false))
+		entries, notice := resolveEntries(b.ctx, links, inspectPost(false), "", 0)
 		if len(entries) > 0 {
 			problem := commitTelegram(b.ctx, entries, reply, u.ID+1)
 			if problem == queueWriteError {
@@ -359,9 +420,9 @@ func (b *telegramBot) receive(u telegramUpdate) bool {
 	if !saved || (!pairing && len(links) > 0) {
 		return saved
 	}
-	msg := "Send public links or playlists, one link per line (up to 50 files). Files over 50 MB stay in your Stash library."
+	msg := "Send public links or playlists, one link per line. Files over 50 MB stay in your Stash library."
 	if c.Temporary {
-		msg = "Send public links or playlists, one link per line (up to 50 files). Files are temporary and deleted after the upload attempt. Maximum size: 50 MB."
+		msg = "Send public links or playlists, one link per line. Files are temporary and deleted after the upload attempt. Maximum size: 50 MB."
 	}
 	telegramMessage(b.ctx, c, m.ID, msg)
 	return true
@@ -377,115 +438,9 @@ func telegramLinks(text string) []string {
 	return links
 }
 
-type telegramEntry struct{ link, title, mode string }
-
-// Expand only photo posts inside playlists. Ordinary video items already have
-// a download URL and must not trigger recursive playlist inspection.
-func telegramEntries(parent context.Context, links []string, inspect sourceInspector) ([]telegramEntry, string) {
-	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
-	defer cancel()
-	var entries []telegramEntry
-	var notice string
-	seen := map[string]bool{}
-	checked := outbound.CheckedHosts{}
-	const limit = "Reached the 50-file limit. Send remaining posts separately."
-	const skipped = "Some items were unavailable and were skipped."
-	mu.Lock()
-	used := activeSources("")
-	mu.Unlock()
-	add := func(group []playlistItem, mode string) bool {
-		var fresh []telegramEntry
-		for _, item := range group {
-			if item.Unavailable || item.source == "" {
-				notice = skipped
-				continue
-			}
-			if used[item.source] {
-				continue
-			}
-			if len(entries)+len(fresh) >= maxBatch {
-				notice = limit
-				return false
-			}
-			if checked.Check(ctx, item.source) != nil {
-				notice = skipped
-				continue
-			}
-			used[item.source] = true
-			fresh = append(fresh, telegramEntry{item.source, item.Title, item.downloadMode(mode)})
-		}
-		entries = append(entries, fresh...)
-		return true
-	}
-outer:
-	for _, link := range links {
-		if ctx.Err() != nil {
-			notice = skipped
-			break
-		}
-		if seen[link] || used[link] {
-			continue
-		}
-		seen[link] = true
-		p, msg := inspect(ctx, link)
-		if msg != "" {
-			notice = skipped
-			if len(links) == 1 {
-				notice = msg
-			}
-			continue
-		}
-		mode := "best"
-		if p.Gallery {
-			mode = "gallery"
-		} else if !p.Video {
-			mode = "audio"
-		}
-		if !p.valid(mode) {
-			notice = skipped
-			continue
-		}
-		if tiktokPhoto(link) && p.Gallery {
-			if !add(p.Items, mode) {
-				break
-			}
-			continue
-		}
-		if !p.Gallery && p.Playlist == "" {
-			p.Items = []playlistItem{{source: link, Title: p.Title}}
-		}
-		for _, item := range p.Items {
-			if ctx.Err() != nil {
-				notice = skipped
-				break outer
-			}
-			if !p.Gallery && !item.Unavailable && tiktokPhoto(item.source) {
-				if seen[item.source] || used[item.source] {
-					continue
-				}
-				seen[item.source] = true
-				group, msg := photoItems(ctx, item, inspect)
-				if msg != "" {
-					notice = skipped
-					continue
-				}
-				if !add(group, "gallery") {
-					break outer
-				}
-			} else if !add([]playlistItem{item}, mode) {
-				break outer
-			}
-		}
-	}
-	if len(entries) == 0 && (notice == "" || notice == skipped) {
-		notice = "No supported media found."
-	}
-	return entries, notice
-}
-
 const queueWriteError = "Could not save the download."
 
-func commitTelegram(ctx context.Context, entries []telegramEntry, reply telegramReply, offset int64) string {
+func commitTelegram(ctx context.Context, entries []mediaEntry, reply telegramReply, offset int64) string {
 	mu.Lock()
 	defer mu.Unlock()
 	if ctx.Err() != nil {
@@ -596,7 +551,46 @@ func telegramDelete(ctx context.Context, c botConfig, id int64) {
 	}
 }
 
-var uploads = make(chan struct{}, 2)
+const uploadsPerSecond = 4
+
+var uploads = make(chan struct{}, uploadsPerSecond)
+
+// All upload attempts share one clock, including retries and document fallback.
+type uploadPacer struct {
+	mu   sync.Mutex
+	next time.Time
+}
+
+var uploadClock uploadPacer
+
+func (p *uploadPacer) wait(ctx context.Context) bool {
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		delay := time.Until(p.next)
+		if delay <= 0 {
+			p.next = time.Now().Add(time.Second / uploadsPerSecond)
+			p.mu.Unlock()
+			return true
+		}
+		p.mu.Unlock()
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	return false
+}
+
+func (p *uploadPacer) deferUntil(t time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if t.After(p.next) {
+		p.next = t
+	}
+}
 
 func notifyTelegram(j *Job) {
 	if j.Telegram != nil {
@@ -703,9 +697,6 @@ func sendDocument(ctx context.Context, c botConfig, id int64, name, stagedPath s
 }
 
 func uploadFile(ctx context.Context, c botConfig, id int64, method, field, name string, f *os.File, size int64) bool {
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false
-	}
 	// Stream the file between the multipart headers and closing boundary.
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -722,6 +713,14 @@ func uploadFile(ctx context.Context, c botConfig, id int64, method, field, name 
 	}
 	n := buf.Len()
 	w.Close()
-	body := io.MultiReader(bytes.NewReader(buf.Bytes()[:n]), io.LimitReader(f, size), bytes.NewReader(buf.Bytes()[n:]))
-	return telegramRequest(ctx, c.Token, method, w.FormDataContentType(), body, size+int64(buf.Len()), nil)
+	for uploadClock.wait(ctx) {
+		body := io.MultiReader(bytes.NewReader(buf.Bytes()[:n]), io.NewSectionReader(f, 0, size), bytes.NewReader(buf.Bytes()[n:]))
+		var retry time.Duration
+		ok := telegramRequest(ctx, c.Token, method, w.FormDataContentType(), body, size+int64(buf.Len()), nil, &retry)
+		if retry == 0 {
+			return ok
+		}
+		uploadClock.deferUntil(time.Now().Add(retry))
+	}
+	return false
 }

@@ -27,13 +27,13 @@ func BenchmarkPlaybackSeek(b *testing.B) {
 
 func BenchmarkTelegramQueue(b *testing.B) {
 	setup(b)
-	entries := make([]telegramEntry, maxBatch)
+	entries := make([]mediaEntry, 50)
 	for i := range entries {
-		entries[i] = telegramEntry{fmt.Sprintf("https://example.com/%d", i), "Example", "best"}
+		entries[i] = mediaEntry{fmt.Sprintf("https://example.com/%d", i), "Example", "best"}
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if queueTelegram(b.Context(), entries, telegramReply{}) != queued || len(jobs) != maxBatch {
+		if queueTelegram(b.Context(), entries, telegramReply{}) != queued || len(jobs) != 50 {
 			b.Fatal("queue failed")
 		}
 		b.StopTimer()

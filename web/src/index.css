@@ -104,6 +104,7 @@ input[role="switch"] {
   cursor: pointer;
 }
 input[role="switch"]::before {
+  pointer-events: none;
   content: "";
   height: 18px;
   width: 18px;
@@ -1999,7 +2000,9 @@ input[role="switch"]:focus-visible {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
+  margin-bottom: 10px;
+  font-size: 14px;
 }
 .preferences .bot-connect small,
 .preferences .bot-note {
@@ -2025,4 +2028,26 @@ input[role="switch"]:focus-visible {
   height: 40px;
   width: auto;
   padding: 0 14px;
+}
+
+.preferences .bot-connect [role="status"]:empty {
+  position: absolute;
+}
+.preferences .integration-help {
+  grid-column: 1 / -1;
+  line-height: 1.5;
+}
+.integration-help summary {
+  cursor: pointer;
+  padding-block: 6px;
+  font-weight: 500;
+}
+.integration-help ol {
+  padding-inline-start: 1.4em;
+  list-style: decimal;
+  margin-block: 4px 10px;
+}
+.integration-help li + li,
+.integration-help button {
+  margin-top: 6px;
 }
