@@ -1,0 +1,46 @@
+name: Tag Stash release image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing release tag (vX.Y.Z)
+        required: true
+        type: string
+      digest:
+        description: Verified image digest (sha256:...)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tag the published commit image and verify its digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION" --jq .sha)
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          verify_digest() {
+            actual=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}')
+            echo "$1 $actual"
+            [[ "$actual" == "$DIGEST" ]]
+          }
+          verify_digest "$image:sha-$sha"
+          docker buildx imagetools create --prefer-index=false -t "$image:$VERSION" "$image@$DIGEST"
+          verify_digest "$image:$VERSION"
